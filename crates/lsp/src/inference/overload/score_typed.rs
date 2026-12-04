@@ -169,12 +169,8 @@ pub fn is_primitive_incompatible(
     let is_std_iface = StandardInterface::from_name(simple_exp_short).is_some();
     let actual_is_any =
         StandardInterface::from_name(simple_act_short) == Some(StandardInterface::Any);
-    if (actual_is_p && !expected_is_p && !is_std_iface)
+    (actual_is_p && !expected_is_p && !is_std_iface)
         || (expected_is_p && !actual_is_p && !actual_is_any)
-    {
-        return true;
-    }
-    false
 }
 
 fn is_unscored_type_compatible(

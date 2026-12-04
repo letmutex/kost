@@ -6,7 +6,6 @@ authors = ["letmutex"]
 license = "Apache-2.0"
 description = "Fast JVM-free Kotlin static linter, formatter, and language server"
 repository = "https://github.com/letmutex/kost"
-homepage = "https://github.com/letmutex/kost"
 documentation = "https://docs.rs/kost"
 keywords = ["kotlin", "lsp", "language-server", "linter", "formatter", "static-analysis"]
 categories = ["development-tools"]
