@@ -307,6 +307,24 @@ pub fn collect_visible_containers_with_url(
     collect_visible_containers_url_depth(index, current_url, root, pos, source, 0)
 }
 
+pub fn collect_visible_containers_from_scope(
+    index: &WorkspaceIndex,
+    scope_ctx: Option<&super::scope_stack::ScopeContext<'_>>,
+    root: Option<Node>,
+    pos: Position,
+    source: &str,
+) -> HashSet<String> {
+    let mut enclosing = collect_enclosing_classes(root, pos, source);
+    if let Some(ctx) = scope_ctx {
+        enclosing.extend(ctx.collect_visible_container_names());
+    }
+    let current: Vec<String> = enclosing.iter().cloned().collect();
+    for container_name in current {
+        enclosing.extend(index.get_all_supertypes(&container_name));
+    }
+    enclosing
+}
+
 pub fn collect_visible_containers_url_depth(
     index: &WorkspaceIndex,
     current_url: &Url,
@@ -315,27 +333,10 @@ pub fn collect_visible_containers_url_depth(
     source: &str,
     depth: usize,
 ) -> HashSet<String> {
-    let mut enclosing = collect_enclosing_classes(root, pos, source);
-    if depth <= super::MAX_INFERENCE_DEPTH
-        && let Some(root_node) = root
-    {
-        let ctx = super::scope_stack::build_scope_context(
-            index,
-            current_url,
-            pos,
-            source,
-            root_node,
-            depth,
-        );
-        for name in ctx.collect_visible_container_names() {
-            enclosing.insert(name);
-        }
-    }
-    let current: Vec<String> = enclosing.iter().cloned().collect();
-    for container_name in current {
-        for supertype in index.get_all_supertypes(&container_name) {
-            enclosing.insert(supertype);
-        }
-    }
-    enclosing
+    let scope_ctx = root
+        .filter(|_| depth <= super::MAX_INFERENCE_DEPTH)
+        .map(|r| {
+            super::scope_stack::build_scope_context(index, current_url, pos, source, r, depth)
+        });
+    collect_visible_containers_from_scope(index, scope_ctx.as_ref(), root, pos, source)
 }

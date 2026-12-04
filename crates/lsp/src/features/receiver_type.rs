@@ -49,8 +49,29 @@ pub fn resolve_receiver_type_depth(
         .map(|t| resolve_full_type_name(index, current_url, t.base_name()))
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ContainerLookupOptions {
+    pub include_companion: bool,
+    pub include_nested_objects: bool,
+}
+
 /// Collect candidate container names for member lookups (including supertypes, companions, and nested objects)
 pub fn collect_type_containers(index: &WorkspaceIndex, type_name: &str) -> Vec<String> {
+    collect_type_containers_with_opts(
+        index,
+        type_name,
+        ContainerLookupOptions {
+            include_companion: true,
+            include_nested_objects: true,
+        },
+    )
+}
+
+pub(crate) fn collect_type_containers_with_opts(
+    index: &WorkspaceIndex,
+    type_name: &str,
+    opts: ContainerLookupOptions,
+) -> Vec<String> {
     let clean_type = type_name.split('<').next().unwrap_or(type_name).trim();
     let mut containers = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -62,7 +83,9 @@ pub fn collect_type_containers(index: &WorkspaceIndex, type_name: &str) -> Vec<S
     };
 
     add_candidate(clean_type.to_string());
-    add_candidate(common::concat_str!(clean_type, ".Companion"));
+    if opts.include_companion {
+        add_candidate(common::concat_str!(clean_type, ".Companion"));
+    }
 
     let package_prefix = clean_type.rsplit_once('.').map(|(pkg, _)| pkg);
     for super_type in index.get_all_supertypes(clean_type) {
@@ -70,16 +93,24 @@ pub fn collect_type_containers(index: &WorkspaceIndex, type_name: &str) -> Vec<S
         if let Some(prefix) = package_prefix {
             if clean_super.contains('.') {
                 add_candidate(clean_super.to_string());
-                add_candidate(common::concat_str!(clean_super, ".Companion"));
+                if opts.include_companion {
+                    add_candidate(common::concat_str!(clean_super, ".Companion"));
+                }
             } else {
                 add_candidate(common::concat_str!(prefix, ".", clean_super));
-                add_candidate(common::concat_str!(prefix, ".", clean_super, ".Companion"));
+                if opts.include_companion {
+                    add_candidate(common::concat_str!(prefix, ".", clean_super, ".Companion"));
+                }
                 add_candidate(clean_super.to_string());
-                add_candidate(common::concat_str!(clean_super, ".Companion"));
+                if opts.include_companion {
+                    add_candidate(common::concat_str!(clean_super, ".Companion"));
+                }
             }
         } else {
             add_candidate(clean_super.to_string());
-            add_candidate(common::concat_str!(clean_super, ".Companion"));
+            if opts.include_companion {
+                add_candidate(common::concat_str!(clean_super, ".Companion"));
+            }
         }
     }
 
@@ -99,7 +130,9 @@ pub fn collect_type_containers(index: &WorkspaceIndex, type_name: &str) -> Vec<S
         }
     }
 
-    if let Some(decls) = index.container_to_decls.get(clean_type) {
+    if opts.include_nested_objects
+        && let Some(decls) = index.container_to_decls.get(clean_type)
+    {
         for (_, decl) in decls {
             if decl.kind == SymbolKind::OBJECT {
                 add_candidate(common::concat_str!(clean_type, ".", decl.name));

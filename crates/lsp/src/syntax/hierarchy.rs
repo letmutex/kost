@@ -212,13 +212,9 @@ pub fn containers_match(container_a: &str, container_b: &str) -> bool {
     }
 
     let is_class_suffix = |full: &str, suffix: &str| -> bool {
-        if full.len() > suffix.len()
+        full.len() > suffix.len()
             && full.ends_with(suffix)
             && full.as_bytes().get(full.len() - suffix.len() - 1) == Some(&b'.')
-        {
-            return true;
-        }
-        false
     };
 
     is_class_suffix(clean_a, clean_b) || is_class_suffix(clean_b, clean_a)

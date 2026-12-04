@@ -20,6 +20,7 @@ mod hover {
     mod package_header;
     mod param;
     mod property;
+    mod receiver_lambda;
     mod scope_leak;
     mod source_first;
     mod source_link;

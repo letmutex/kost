@@ -2,8 +2,10 @@ use tower_lsp::lsp_types::{Location, Position, Url};
 use tree_sitter::Node;
 
 use super::definition_match::{pick_best_match, pick_best_match_with_overload};
-use super::receiver_type::{collect_type_containers, resolve_receiver_type};
-use crate::indexer::WorkspaceIndex;
+use super::receiver_type::{
+    ContainerLookupOptions, collect_type_containers_with_opts, resolve_receiver_type,
+};
+use crate::indexer::{DeclarationRef, WorkspaceIndex};
 use crate::inference::KotlinType;
 
 /// Query parameters for resolving receiver members.
@@ -55,6 +57,47 @@ fn receiver_member_sort_rank(
     }
 }
 
+pub(crate) fn collect_container_member_decls<'a>(
+    index: &'a WorkspaceIndex,
+    current_url: &Url,
+    current_pkg: Option<&str>,
+    container_type: &str,
+    symbol_name: &str,
+    lookup_opts: ContainerLookupOptions,
+    exclude_other_file_private: bool,
+) -> Vec<&'a DeclarationRef> {
+    let containers = collect_type_containers_with_opts(index, container_type, lookup_opts);
+    let mut all_matching = Vec::new();
+    for container in &containers {
+        let Some(decls) = index.container_to_decls.get(container.as_str()) else {
+            continue;
+        };
+        let mut matching: Vec<_> = decls
+            .iter()
+            .filter(|(url, decl)| {
+                decl.name == symbol_name
+                    && (!exclude_other_file_private
+                        || !decl.is_private
+                        || url.as_ref() == current_url)
+            })
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        matching.sort_by_key(|(url, decl)| {
+            receiver_member_sort_rank(
+                index,
+                current_url,
+                current_pkg,
+                url.as_ref(),
+                decl.is_expect,
+            )
+        });
+        all_matching.extend(matching);
+    }
+    all_matching
+}
+
 pub fn find_receiver_member_definition(
     index: &WorkspaceIndex,
     query: ReceiverMemberQuery<'_>,
@@ -80,35 +123,20 @@ pub fn find_receiver_member_definition(
             query.root,
         )
     })?;
-    let containers = collect_type_containers(index, &container_type);
     let current_file = index.files.get(query.current_url);
     let current_pkg = current_file.and_then(|file_symbols| file_symbols.package_name.as_deref());
-
-    let mut all_matching: Vec<&crate::indexer::DeclarationRef> = Vec::new();
-    for container in &containers {
-        if let Some(decls) = index.container_to_decls.get(container.as_str()) {
-            let mut matching: Vec<_> = decls
-                .iter()
-                .filter(|(_, decl)| decl.name == query.symbol_name)
-                .collect();
-
-            if matching.is_empty() {
-                continue;
-            }
-
-            matching.sort_by_key(|(url, decl)| {
-                receiver_member_sort_rank(
-                    index,
-                    query.current_url,
-                    current_pkg,
-                    url.as_ref(),
-                    decl.is_expect,
-                )
-            });
-
-            all_matching.extend(matching);
-        }
-    }
+    let all_matching = collect_container_member_decls(
+        index,
+        query.current_url,
+        current_pkg,
+        &container_type,
+        query.symbol_name,
+        ContainerLookupOptions {
+            include_companion: true,
+            include_nested_objects: true,
+        },
+        false,
+    );
 
     if !all_matching.is_empty() {
         return pick_best_match_with_overload(
@@ -160,56 +188,6 @@ pub fn find_decl_in_package(
         )
     {
         return Some(loc);
-    }
-    None
-}
-
-pub fn find_explicit_import_definition(
-    index: &WorkspaceIndex,
-    current_file: Option<&crate::indexer::FileSymbols>,
-    symbol_name: &str,
-    is_call: bool,
-    raw_args: &[&str],
-    inferred_types: &[Option<KotlinType>],
-    target_location: Option<&Location>,
-) -> Option<Location> {
-    let file_symbols = current_file?;
-    for import in &file_symbols.imports {
-        let is_alias = import.alias.as_deref() == Some(symbol_name);
-        let is_explicit = !import.is_star
-            && import.alias.is_none()
-            && (import.path.ends_with(symbol_name)
-                && (import.path.len() == symbol_name.len()
-                    || import.path.as_bytes()[import.path.len() - symbol_name.len() - 1] == b'.'));
-        if is_alias || is_explicit {
-            let target_name = if is_alias {
-                import.path.rsplit('.').next().unwrap_or(symbol_name)
-            } else {
-                symbol_name
-            };
-            if let Some(target_decls) = index.name_to_decls.get(target_name) {
-                let import_pkg = import.path.rsplit_once('.').map(|(pkg, _)| pkg);
-                if let Some(loc) = pick_best_match_with_overload(
-                    target_decls.iter().filter(|(url, decl)| {
-                        !decl.is_private
-                            && import_pkg.is_none_or(|pkg| {
-                                index
-                                    .files
-                                    .get(url.as_ref())
-                                    .and_then(|file_syms| file_syms.package_name.as_deref())
-                                    == Some(pkg)
-                            })
-                    }),
-                    is_call,
-                    raw_args,
-                    inferred_types,
-                    index,
-                    target_location,
-                ) {
-                    return Some(loc);
-                }
-            }
-        }
     }
     None
 }

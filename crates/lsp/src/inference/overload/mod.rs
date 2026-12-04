@@ -26,11 +26,19 @@ pub use score_typed::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OverloadScore {
+    pub all_required_satisfied: bool,
+    pub all_types_compatible: bool,
     pub type_matches: usize,
     pub named_matches: usize,
     pub exact_arity: bool,
     pub param_count_diff_penalty: Reverse<usize>,
     pub is_source: bool,
+}
+
+impl OverloadScore {
+    pub fn is_strict_match(&self) -> bool {
+        self.all_required_satisfied && self.all_types_compatible
+    }
 }
 
 /// Score a candidate declaration against call arguments and inferred argument types
@@ -110,10 +118,10 @@ pub fn score_overload_candidate_parsed(
     score_typed_candidate(&candidate, is_src, call_args, inferred_types, index)
 }
 
-pub(crate) fn map_call_args_to_params<'a>(
+pub(crate) fn map_call_args_to_params_with_assigned<'a>(
     params: &'a [SignatureParam],
     call_args: &[ParsedCallArg],
-) -> Vec<Option<&'a SignatureParam>> {
+) -> (Vec<Option<&'a SignatureParam>>, Vec<bool>) {
     let mut assigned = vec![false; params.len()];
     let mut result = vec![None; call_args.len()];
 
@@ -143,7 +151,14 @@ pub(crate) fn map_call_args_to_params<'a>(
         }
     }
 
-    result
+    (result, assigned)
+}
+
+pub(crate) fn map_call_args_to_params<'a>(
+    params: &'a [SignatureParam],
+    call_args: &[ParsedCallArg],
+) -> Vec<Option<&'a SignatureParam>> {
+    map_call_args_to_params_with_assigned(params, call_args).0
 }
 
 pub(crate) fn validate_call_arguments(
@@ -170,4 +185,12 @@ pub(crate) fn validate_call_arguments(
     }
 
     Some(named_matches)
+}
+
+/// Check whether every required parameter (no default value and not vararg) is assigned.
+pub(crate) fn are_required_params_assigned(params: &[SignatureParam], assigned: &[bool]) -> bool {
+    params
+        .iter()
+        .enumerate()
+        .all(|(idx, param)| assigned[idx] || param.has_default || param.is_vararg)
 }

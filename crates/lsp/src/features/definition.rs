@@ -1,11 +1,9 @@
-use tower_lsp::lsp_types::{Location, Position, SymbolKind, Url};
+use tower_lsp::lsp_types::{Location, Position, Url};
 use tree_sitter::Node;
 
 use super::completion_context::extract_receiver_before_node;
-use super::definition_local::{
-    collect_indexed_containers_at_pos, find_current_file_definition, find_local_binding,
-};
-use super::definition_match::find_global_or_imported_definition;
+use super::definition_implicit::resolve_unqualified_definition;
+use super::definition_local::find_local_binding;
 use super::definition_receiver::{
     ReceiverMemberQuery, find_decl_in_package, find_receiver_member_definition,
 };
@@ -17,7 +15,6 @@ use crate::syntax::ast_util::{
     extract_callable_reference_receiver, is_call_callee, is_callable_reference_target,
 };
 use crate::syntax::scope::BindingRole;
-use crate::syntax::symbol_item::DeclarationItem;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DefinitionOptions<'a> {
@@ -147,6 +144,7 @@ pub fn find_definition_with_root_opts(
         source,
         root,
         is_call,
+        is_callable_ref,
         raw_args: &raw_args_refs,
         inferred_types: &inferred_types,
         target_location: opts.target_location,
@@ -157,68 +155,7 @@ pub fn find_definition_with_root_opts(
         return rec_loc;
     }
 
-    let current_file = index.files.get(current_url);
-    let is_visible = is_declaration_visible_in_scope(index, current_url, root, pos, source);
-
-    if let Some(loc) = find_current_file_definition(current_file, &query, &is_visible) {
-        return Some(loc);
-    }
-
-    find_global_or_imported_definition(
-        index,
-        current_file,
-        symbol_name,
-        is_call,
-        &raw_args_refs,
-        &inferred_types,
-        &is_visible,
-        query.target_location,
-    )
-}
-
-fn is_declaration_visible_in_scope<'a>(
-    index: &'a WorkspaceIndex,
-    current_url: &'a Url,
-    root: Option<Node<'a>>,
-    pos: Position,
-    source: &'a str,
-) -> impl Fn(&DeclarationItem) -> bool + 'a {
-    let cell: std::cell::OnceCell<Vec<String>> = std::cell::OnceCell::new();
-    move |decl: &DeclarationItem| {
-        if decl.kind == SymbolKind::CONSTRUCTOR {
-            return true;
-        }
-        let Some(ref container) = decl.container_name else {
-            return true;
-        };
-        let visible_containers = cell.get_or_init(|| {
-            let mut containers: Vec<String> =
-                crate::inference::scope_function::collect_visible_containers_with_url(
-                    index,
-                    current_url,
-                    root,
-                    pos,
-                    source,
-                )
-                .into_iter()
-                .map(|enclosing| {
-                    enclosing
-                        .split('<')
-                        .next()
-                        .unwrap_or(&enclosing)
-                        .trim()
-                        .to_string()
-                })
-                .collect();
-            if let Some(file_syms) = index.files.get(current_url) {
-                collect_indexed_containers_at_pos(file_syms, pos, &mut containers);
-            }
-            containers
-        });
-        visible_containers.iter().any(|enclosing_class| {
-            crate::syntax::hierarchy::containers_match(enclosing_class, container.as_str())
-        })
-    }
+    resolve_unqualified_definition(target_node, &query)
 }
 
 fn extract_ast_receiver(node: &Node, source: &str) -> Option<String> {
@@ -264,6 +201,7 @@ pub struct DefinitionQuery<'a> {
     pub source: &'a str,
     pub root: Option<Node<'a>>,
     pub is_call: bool,
+    pub is_callable_ref: bool,
     pub raw_args: &'a [&'a str],
     pub inferred_types: &'a [Option<KotlinType>],
     pub target_location: Option<&'a Location>,

@@ -59,11 +59,7 @@ pub fn is_block_like_rhs_ext(
     }
 
     let root = get_chain_root(*node);
-    if root.id() != node.id() && is_block_like_rhs_ext(&root, is_destructuring, ctx) {
-        return true;
-    }
-
-    false
+    root.id() != node.id() && is_block_like_rhs_ext(&root, is_destructuring, ctx)
 }
 
 fn inspect_call_child(

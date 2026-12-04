@@ -89,7 +89,7 @@ pub fn find_current_file_definition<F>(
     current_file: Option<&FileSymbols>,
     query: &DefinitionQuery<'_>,
     is_visible: &F,
-) -> Option<Location>
+) -> Option<(Location, bool)>
 where
     F: Fn(&DeclarationItem) -> bool,
 {
@@ -98,7 +98,7 @@ where
         .declarations
         .iter()
         .filter(|decl| decl.name == query.symbol_name && is_visible(decl));
-    let decl = pick_best_decl_with_overload(
+    let (decl, is_strict) = pick_best_decl_with_overload(
         matching,
         query.is_call,
         query.raw_args,
@@ -107,6 +107,7 @@ where
         Some(query.current_url),
         query.target_location,
     )?;
+    let is_strict = is_strict || query.is_callable_ref;
     if !decl.is_private
         && !decl.is_expect
         && let Some(decls) = query.index.name_to_decls.get(query.symbol_name)
@@ -130,10 +131,10 @@ where
             query.target_location,
         )
     {
-        return Some(expect_loc);
+        return Some((expect_loc, is_strict));
     }
-    Some(Location::new(
-        query.current_url.clone(),
-        decl.selection_range,
+    Some((
+        Location::new(query.current_url.clone(), decl.selection_range),
+        is_strict,
     ))
 }
