@@ -1,5 +1,9 @@
+use smol_str::SmolStr;
+use tower_lsp::lsp_types::SymbolKind;
+
 use crate::indexer::WorkspaceIndex;
-use crate::inference::signature::{GenericParamInfo, SignatureInfo};
+use crate::inference::signature::{GenericParamInfo, SignatureInfo, SignatureParam};
+use crate::inference::types::KotlinType;
 use crate::syntax::symbol_item::DeclarationItem;
 
 /// Ephemeral, stack-scoped candidate wrapper eliminating quadratic signature re-parsing
@@ -11,7 +15,7 @@ pub struct TypedCandidate<'a> {
 
 impl<'a> TypedCandidate<'a> {
     pub fn new(decl: &'a DeclarationItem) -> Self {
-        let sig_info = SignatureInfo::from_decl(decl).unwrap_or_else(|| {
+        let mut sig_info = SignatureInfo::from_decl(decl).unwrap_or_else(|| {
             let sig = decl.signature.as_deref().unwrap_or("");
             SignatureInfo::parse(sig).unwrap_or(SignatureInfo {
                 type_params: Vec::new(),
@@ -20,6 +24,21 @@ impl<'a> TypedCandidate<'a> {
                 return_type: None,
             })
         });
+        if matches!(decl.kind, SymbolKind::PROPERTY | SymbolKind::VARIABLE)
+            && sig_info.params.is_empty()
+            && let Some(KotlinType::Function { params, .. }) = sig_info.return_type.as_ref()
+        {
+            sig_info.params = params
+                .iter()
+                .map(|param_ty| SignatureParam {
+                    name: SmolStr::new_static(""),
+                    type_name: SmolStr::new_static(""),
+                    kotlin_type: Some(param_ty.clone()),
+                    has_default: false,
+                    is_vararg: false,
+                })
+                .collect();
+        }
         Self { decl, sig_info }
     }
 }

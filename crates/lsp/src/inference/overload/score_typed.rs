@@ -4,7 +4,10 @@ use super::bounds::is_subtype;
 use super::candidate::{
     TypedCandidate, generic_permits_nullable_typed, is_unconstrained_generic_typed,
 };
-use super::{OverloadScore, collect_container_type_params, validate_call_arguments};
+use super::{
+    OverloadScore, are_required_params_assigned, collect_container_type_params,
+    map_call_args_to_params_with_assigned, validate_call_arguments,
+};
 use crate::indexer::WorkspaceIndex;
 use crate::inference::signature::{GenericParamInfo, SignatureParam};
 use crate::inference::types::standard::StandardInterface;
@@ -174,18 +177,53 @@ pub fn is_primitive_incompatible(
     false
 }
 
-/// Compute type matches over pre-mapped parameters using typed KotlinType scoring
-pub fn compute_type_matches(
-    params: &[SignatureParam],
-    call_args: &[ParsedCallArg],
+fn is_unscored_type_compatible(
+    arg_inferred: &KotlinType,
+    target_ty: &KotlinType,
+    index: &WorkspaceIndex,
+) -> bool {
+    let arg_unwrapped = arg_inferred.unwrap_nullable_ref();
+    let target_unwrapped = target_ty.unwrap_nullable_ref();
+    if matches!(arg_unwrapped, KotlinType::DynamicOrAny)
+        || matches!(target_unwrapped, KotlinType::DynamicOrAny)
+    {
+        return true;
+    }
+    if let KotlinType::Function {
+        params: arg_params, ..
+    } = arg_unwrapped
+    {
+        if let KotlinType::Function {
+            params: tgt_params, ..
+        } = target_unwrapped
+        {
+            return arg_params.is_empty() || arg_params.len() == tgt_params.len();
+        }
+        return crate::inference::types::is_functional_or_sam(target_unwrapped, index);
+    }
+    let arg_short = arg_unwrapped
+        .base_name()
+        .rsplit('.')
+        .next()
+        .unwrap_or_default();
+    let target_short = target_unwrapped
+        .base_name()
+        .rsplit('.')
+        .next()
+        .unwrap_or_default();
+    index.type_aliases.contains_key(arg_short) || index.type_aliases.contains_key(target_short)
+}
+
+fn compute_type_matches_for_mapping(
+    mapping: &[Option<&SignatureParam>],
     inferred_types: &[Option<KotlinType>],
     index: &WorkspaceIndex,
     type_params: &[GenericParamInfo],
-) -> Option<usize> {
-    let mapping = super::map_call_args_to_params(params, call_args);
+) -> Option<(usize, bool)> {
     let mut type_matches = 0;
+    let mut all_types_compatible = true;
 
-    for (idx, mapped) in mapping.into_iter().enumerate() {
+    for (idx, mapped) in mapping.iter().enumerate() {
         if let Some(param) = mapped
             && let Some(Some(arg_inferred)) = inferred_types.get(idx)
         {
@@ -198,11 +236,26 @@ pub fn compute_type_matches(
                 type_matches += score;
             } else if is_primitive_incompatible(arg_inferred, &target_ty, index, type_params) {
                 return None;
+            } else if !is_unscored_type_compatible(arg_inferred, &target_ty, index) {
+                all_types_compatible = false;
             }
         }
     }
 
-    Some(type_matches)
+    Some((type_matches, all_types_compatible))
+}
+
+/// Compute type matches over pre-mapped parameters using typed KotlinType scoring
+pub fn compute_type_matches(
+    params: &[SignatureParam],
+    call_args: &[ParsedCallArg],
+    inferred_types: &[Option<KotlinType>],
+    index: &WorkspaceIndex,
+    type_params: &[GenericParamInfo],
+) -> Option<usize> {
+    let mapping = super::map_call_args_to_params(params, call_args);
+    compute_type_matches_for_mapping(&mapping, inferred_types, index, type_params)
+        .map(|(matches, _)| matches)
 }
 
 /// Score an ephemeral typed candidate against pre-parsed call arguments
@@ -221,13 +274,17 @@ pub fn score_typed_candidate(
         collect_container_type_params(container, index, &mut type_params);
     }
 
-    let type_matches =
-        compute_type_matches(params, call_args, inferred_types, index, &type_params)?;
+    let (mapping, assigned) = map_call_args_to_params_with_assigned(params, call_args);
+    let (type_matches, all_types_compatible) =
+        compute_type_matches_for_mapping(&mapping, inferred_types, index, &type_params)?;
 
+    let all_required_satisfied = are_required_params_assigned(params, &assigned);
     let exact_arity = params.len() == call_args.len();
     let param_count_diff = params.len().abs_diff(call_args.len());
 
     Some(OverloadScore {
+        all_required_satisfied,
+        all_types_compatible,
         type_matches,
         named_matches,
         exact_arity,

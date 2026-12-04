@@ -10,6 +10,8 @@ pub mod completion_member;
 pub mod completion_scope;
 pub mod completion_sort;
 pub mod definition;
+pub mod definition_global;
+pub mod definition_implicit;
 pub mod definition_local;
 pub mod definition_match;
 pub mod definition_receiver;
