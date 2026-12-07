@@ -1,4 +1,3 @@
-use ahash::AHashSet;
 use std::sync::LazyLock;
 use tree_sitter::{Node, Parser, Tree};
 
@@ -8,9 +7,19 @@ use crate::lower::lower_node;
 use crate::options::{FileType, FormattingOptions};
 use crate::printer::Printer;
 
+static DEBUG_DOC: LazyLock<bool> = LazyLock::new(|| std::env::var("KOST_DEBUG_DOC").is_ok());
+
+#[inline]
+pub(crate) fn debug_doc_enabled() -> bool {
+    *DEBUG_DOC
+}
+
+pub(crate) fn kotlin_language() -> tree_sitter::Language {
+    unsafe { std::mem::transmute((tree_sitter_kotlin::LANGUAGE.into_raw())()) }
+}
+
 static KOTLIN_KIND_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-    let language: tree_sitter::Language =
-        unsafe { std::mem::transmute((tree_sitter_kotlin::LANGUAGE.into_raw())()) };
+    let language = kotlin_language();
     let count = language.node_kind_count();
     let mut names = Vec::with_capacity(count);
     for id in 0..count as u16 {
@@ -110,9 +119,9 @@ pub fn format_source(
         });
     }
 
-    // Extract package name and check whether imports exist
+    // Extract package name and all import_list nodes if present
     let mut package_name = None;
-    let mut has_imports = false;
+    let mut import_lists = Vec::new();
     let mut cursor = root.walk();
     for child in root.children(&mut cursor) {
         let kind = node_kind(child);
@@ -127,24 +136,24 @@ pub fn format_source(
                 }
             }
         } else if kind == "import_list" {
-            has_imports = true;
-            break;
+            import_lists.push(child);
         }
     }
 
-    let used_references: AHashSet<&str> = if has_imports {
-        crate::rules::imports::collect_used_references(root, source)
-    } else {
-        AHashSet::new()
-    };
-    let redundant_semicolons = crate::rules::semicolons::find_redundant_semicolons(root, source);
+    let (used_references, redundant_semicolons) =
+        crate::rules::file_analysis::collect_file_analysis(
+            root,
+            source,
+            &import_lists,
+            options.remove_unused_imports,
+        );
 
     let ctx = LowerContext::new(source, options)
         .with_redundant_semicolons(&redundant_semicolons)
         .with_imports(package_name, &used_references);
 
     let doc = lower_node(root, &ctx);
-    if std::env::var("KOST_DEBUG_DOC").is_ok() && source.contains("blablablablFoobar") {
+    if debug_doc_enabled() && source.contains("blablablablFoobar") {
         eprintln!("{}", crate::doc::dump::dump(&doc, 0));
     }
     let mut printer = Printer::new(options);

@@ -90,7 +90,7 @@ fn is_trailing_call_ambiguity(semi: Node<'_>) -> bool {
     false
 }
 
-fn is_redundant_semicolon(semi: Node<'_>) -> bool {
+pub(crate) fn is_redundant_semicolon(semi: Node<'_>) -> bool {
     let Some(parent) = semi.parent() else {
         return false;
     };

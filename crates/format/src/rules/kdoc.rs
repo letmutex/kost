@@ -189,6 +189,18 @@ fn parse_kdoc(comment: &str) -> Vec<KDocParagraph> {
     parser.paragraphs
 }
 
+fn reflow_paragraph_lines(paragraph: &KDocParagraph, max_width: usize) -> Vec<String> {
+    let is_hanging = matches!(paragraph.kind, KDocKind::DocTag | KDocKind::ListItem);
+    let line1_max = max_width.saturating_sub(3);
+    let cont_max = if is_hanging {
+        max_width.saturating_sub(5)
+    } else {
+        line1_max
+    };
+    let words = split_kdoc_words(&paragraph.combined_text, is_hanging);
+    reflow_words(&words, line1_max, cont_max)
+}
+
 fn emit_paragraph_doc<'a>(paragraph: &KDocParagraph, max_width: usize, docs: &mut Vec<Doc<'a>>) {
     if paragraph.kind == KDocKind::Preformatted {
         for line in &paragraph.lines {
@@ -203,14 +215,7 @@ fn emit_paragraph_doc<'a>(paragraph: &KDocParagraph, max_width: usize, docs: &mu
         return;
     }
     let is_hanging = matches!(paragraph.kind, KDocKind::DocTag | KDocKind::ListItem);
-    let line1_max = max_width.saturating_sub(3);
-    let cont_max = if is_hanging {
-        max_width.saturating_sub(5)
-    } else {
-        line1_max
-    };
-    let words = split_kdoc_words(&paragraph.combined_text, is_hanging);
-    for (i, line) in reflow_words(&words, line1_max, cont_max)
+    for (i, line) in reflow_paragraph_lines(paragraph, max_width)
         .into_iter()
         .enumerate()
     {
@@ -224,11 +229,29 @@ fn emit_paragraph_doc<'a>(paragraph: &KDocParagraph, max_width: usize, docs: &mu
     }
 }
 
+fn has_wrapped_kdoc_tag(paragraphs: &[KDocParagraph], max_width: usize) -> bool {
+    for p in paragraphs {
+        if p.kind == KDocKind::Preformatted || !p.combined_text.contains('@') {
+            continue;
+        }
+        if reflow_paragraph_lines(p, max_width)
+            .into_iter()
+            .skip(1)
+            .any(|line| is_kdoc_tag(line.trim_start()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn stabilize_kdoc_paragraphs(
     paragraphs: Vec<KDocParagraph>,
     max_width: usize,
 ) -> Vec<KDocParagraph> {
-    let mut has_wrapped_tag = false;
+    if !has_wrapped_kdoc_tag(&paragraphs, max_width) {
+        return paragraphs;
+    }
     let mut rebuilt = String::from("/**\n");
     for p in &paragraphs {
         if p.had_blank_line_before {
@@ -242,32 +265,14 @@ fn stabilize_kdoc_paragraphs(
             }
             continue;
         }
-        let is_hanging = matches!(p.kind, KDocKind::DocTag | KDocKind::ListItem);
-        let line1_max = max_width.saturating_sub(3);
-        let cont_max = if is_hanging {
-            max_width.saturating_sub(5)
-        } else {
-            line1_max
-        };
-        let words = split_kdoc_words(&p.combined_text, is_hanging);
-        for (i, line) in reflow_words(&words, line1_max, cont_max)
-            .into_iter()
-            .enumerate()
-        {
-            if i > 0 && is_kdoc_tag(line.trim_start()) {
-                has_wrapped_tag = true;
-            }
+        for line in reflow_paragraph_lines(p, max_width) {
             rebuilt.push_str(" * ");
             rebuilt.push_str(&line);
             rebuilt.push('\n');
         }
     }
     rebuilt.push_str(" */");
-    if has_wrapped_tag {
-        parse_kdoc(&rebuilt)
-    } else {
-        paragraphs
-    }
+    parse_kdoc(&rebuilt)
 }
 
 pub fn format_kdoc(comment: &str, max_width: usize) -> Doc<'static> {

@@ -1,8 +1,49 @@
 //! Ktlint suppression locator and hint evaluation.
 
+use crate::registry::node_kind;
 use crate::types::TextRange;
 use smallvec::SmallVec;
 use smol_str::SmolStr;
+use std::sync::LazyLock;
+
+struct SuppressionKindIds {
+    file_annotation: u16,
+    annotation: u16,
+    import_list: u16,
+    package_header: u16,
+    string_content: u16,
+    line_comment: u16,
+    multiline_comment: u16,
+}
+
+static SUPPRESSION_KIND_IDS: LazyLock<SuppressionKindIds> = LazyLock::new(|| {
+    let language: tree_sitter::Language =
+        unsafe { std::mem::transmute((tree_sitter_kotlin::LANGUAGE.into_raw())()) };
+    let ids = SuppressionKindIds {
+        file_annotation: language.id_for_node_kind("file_annotation", true),
+        annotation: language.id_for_node_kind("annotation", true),
+        import_list: language.id_for_node_kind("import_list", true),
+        package_header: language.id_for_node_kind("package_header", true),
+        string_content: language.id_for_node_kind("string_content", true),
+        line_comment: language.id_for_node_kind("line_comment", true),
+        multiline_comment: language.id_for_node_kind("multiline_comment", true),
+    };
+    debug_assert_ne!(ids.file_annotation, 0);
+    debug_assert_ne!(ids.annotation, 0);
+    debug_assert_ne!(ids.import_list, 0);
+    debug_assert_ne!(ids.package_header, 0);
+    debug_assert_ne!(ids.string_content, 0);
+    debug_assert_ne!(ids.line_comment, 0);
+    debug_assert_ne!(ids.multiline_comment, 0);
+    ids
+});
+
+fn contains_suppress_keyword(source: &[u8]) -> bool {
+    match std::str::from_utf8(source) {
+        Ok(text) => text.contains("Suppress"),
+        Err(_) => source.windows(8).any(|window| window == b"Suppress"),
+    }
+}
 
 /// A single active suppression window and its targeted rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +108,7 @@ impl SuppressionLocator {
     }
 
     pub fn build(root_node: tree_sitter::Node, source: &[u8]) -> Self {
-        if !source.windows(8).any(|window| window == b"Suppress") {
+        if !contains_suppress_keyword(source) {
             return Self::empty();
         }
         let mut hints = Vec::new();
@@ -77,77 +118,111 @@ impl SuppressionLocator {
     }
 }
 
+fn collect_file_annotation_hint(
+    node: tree_sitter::Node,
+    source: &[u8],
+    hints: &mut Vec<SuppressionHint>,
+) {
+    if !is_suppress_annotation(node, source) {
+        return;
+    }
+    let mut rules = SmallVec::new();
+    collect_ktlint_rules(node, source, &mut rules);
+    if !rules.is_empty() {
+        hints.push(SuppressionHint {
+            range: TextRange::new(1, 1, u32::MAX, u32::MAX),
+            disabled_rules: rules,
+        });
+    }
+}
+
+fn collect_node_annotation_hint(
+    node: tree_sitter::Node,
+    source: &[u8],
+    hints: &mut Vec<SuppressionHint>,
+) {
+    if !is_suppress_annotation(node, source) {
+        return;
+    }
+    let mut rules = SmallVec::new();
+    collect_ktlint_rules(node, source, &mut rules);
+    if rules.is_empty() {
+        let next_sib = node.next_named_sibling().or_else(|| {
+            if let Some(parent) = node.parent()
+                && node_kind(parent) == "modifiers"
+            {
+                parent.next_named_sibling()
+            } else {
+                None
+            }
+        });
+        if let Some(sibling) = next_sib
+            && matches!(
+                node_kind(sibling),
+                "parenthesized_expression" | "ERROR" | "value_arguments"
+            )
+        {
+            collect_ktlint_rules(sibling, source, &mut rules);
+        }
+    }
+    if !rules.is_empty() {
+        let target = find_annotation_target_node(node);
+        hints.push(SuppressionHint {
+            range: TextRange::from_node(target),
+            disabled_rules: rules,
+        });
+    }
+}
+
 fn collect_suppression_hints(
     cursor: &mut tree_sitter::TreeCursor,
     source: &[u8],
     hints: &mut Vec<SuppressionHint>,
 ) {
-    let node = cursor.node();
-    let kind = node.kind();
-    if kind == "file_annotation" {
-        if is_suppress_annotation(node, source) {
-            let mut rules = SmallVec::new();
-            collect_ktlint_rules(node, source, &mut rules);
-            if !rules.is_empty() {
-                hints.push(SuppressionHint {
-                    range: TextRange::new(1, 1, u32::MAX, u32::MAX),
-                    disabled_rules: rules,
-                });
-            }
-        }
-    } else if matches!(kind, "annotation" | "single_annotation")
-        && is_suppress_annotation(node, source)
-    {
-        let mut rules = SmallVec::new();
-        collect_ktlint_rules(node, source, &mut rules);
-        if rules.is_empty() {
-            let next_sib = node.next_named_sibling().or_else(|| {
-                if let Some(parent) = node.parent()
-                    && parent.kind() == "modifiers"
-                {
-                    parent.next_named_sibling()
-                } else {
-                    None
-                }
-            });
-            if let Some(sibling) = next_sib
-                && matches!(
-                    sibling.kind(),
-                    "parenthesized_expression" | "ERROR" | "value_arguments"
-                )
-            {
-                collect_ktlint_rules(sibling, source, &mut rules);
-            }
-        }
-        if !rules.is_empty() {
-            let target = find_annotation_target_node(node);
-            hints.push(SuppressionHint {
-                range: TextRange::from_node(target),
-                disabled_rules: rules,
-            });
-        }
-    }
+    let ids = &*SUPPRESSION_KIND_IDS;
+    loop {
+        let node = cursor.node();
+        let kind_id = node.kind_id();
+        let mut skip_children = false;
 
-    if cursor.goto_first_child() {
+        if kind_id == ids.file_annotation {
+            collect_file_annotation_hint(node, source, hints);
+            skip_children = true;
+        } else if kind_id == ids.annotation {
+            collect_node_annotation_hint(node, source, hints);
+        } else if kind_id == ids.import_list
+            || kind_id == ids.package_header
+            || kind_id == ids.string_content
+            || kind_id == ids.line_comment
+            || kind_id == ids.multiline_comment
+        {
+            skip_children = true;
+        }
+
+        if !skip_children && cursor.goto_first_child() {
+            continue;
+        }
         loop {
-            collect_suppression_hints(cursor, source, hints);
-            if !cursor.goto_next_sibling() {
+            if cursor.goto_next_sibling() {
                 break;
             }
+            if !cursor.goto_parent() {
+                return;
+            }
         }
-        cursor.goto_parent();
     }
 }
 
 fn is_suppress_annotation(node: tree_sitter::Node, source: &[u8]) -> bool {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if matches!(child.kind(), "type_identifier" | "simple_identifier")
+        let kind = node_kind(child);
+        if matches!(kind, "type_identifier" | "simple_identifier")
             && child.utf8_text(source) == Ok("Suppress")
         {
             return true;
         }
-        if matches!(child.kind(), "user_type" | "constructor_invocation")
+        if matches!(kind, "user_type" | "constructor_invocation")
             && is_suppress_annotation(child, source)
         {
             return true;

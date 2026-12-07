@@ -1,4 +1,6 @@
-use lsp::features::references::{ReferenceTarget, contains_identifier_token, is_file_candidate};
+use lsp::features::references::{
+    ReferenceTarget, contains_identifier_token, is_file_candidate, is_file_candidate_before_read,
+};
 use lsp::indexer::WorkspaceIndex;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 
@@ -306,5 +308,27 @@ fn candidate_pruning_matches_generic_supertype_container() {
     assert!(
         is_candidate,
         "Class with generic supertype Node<String> must match Node container"
+    );
+}
+
+#[test]
+fn pre_read_extension_filter_allows_top_level_and_filters_container_scoped() {
+    let mut index = WorkspaceIndex::new();
+    let declaring_url = Url::parse("file:///project/Ext.kt").unwrap();
+    let consumer_url = Url::parse("file:///project/Consumer.kt").unwrap();
+    index.index_source(consumer_url.clone(), "package com.other\n\nval x = 1");
+
+    let mut target = create_test_target(declaring_url, "extFun");
+    target.is_extension = true;
+
+    assert!(
+        is_file_candidate_before_read(&index, &consumer_url, &target, Some("com.example"), true),
+        "Top-level extension without container must not be pruned before reading source"
+    );
+
+    target.container_name = Some(smol_str::SmolStr::new("Foo"));
+    assert!(
+        !is_file_candidate_before_read(&index, &consumer_url, &target, Some("com.example"), false),
+        "Container-scoped extension in unrelated package without import should be pruned before reading"
     );
 }

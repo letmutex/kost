@@ -1,7 +1,5 @@
-use ahash::AHashMap;
-
 use super::state::{Mode, PrintItem};
-use crate::doc::{Doc, GroupId, IndentKind};
+use crate::doc::{Doc, IndentKind};
 use crate::options::FormattingOptions;
 
 #[derive(Debug, Clone)]
@@ -29,7 +27,7 @@ fn account_text_span(s: &str, mut max_col: isize) -> Option<isize> {
 fn match_fit_conditional<'d, 'a>(
     item: FitItem<'d, 'a>,
     options: &FormattingOptions,
-    group_modes: &AHashMap<GroupId, Mode>,
+    group_modes: &[Option<Mode>],
     scratch: &mut Vec<FitItem<'d, 'a>>,
 ) {
     match item.doc {
@@ -39,7 +37,7 @@ fn match_fit_conditional<'d, 'a>(
             doc: inner,
         } => {
             let is_broken = group_id
-                .and_then(|gid| group_modes.get(&gid).copied())
+                .and_then(|gid| group_modes.get(gid.0).copied().flatten())
                 .unwrap_or(item.mode)
                 == Mode::Broken;
             let extra = if is_broken {
@@ -62,7 +60,7 @@ fn match_fit_conditional<'d, 'a>(
             flat,
         } => {
             let is_broken = group_id
-                .and_then(|gid| group_modes.get(&gid).copied())
+                .and_then(|gid| group_modes.get(gid.0).copied().flatten())
                 .unwrap_or(item.mode)
                 == Mode::Broken;
             let next_doc = if is_broken {
@@ -82,7 +80,7 @@ fn match_fit_conditional<'d, 'a>(
 fn match_fit_structural<'d, 'a>(
     item: FitItem<'d, 'a>,
     options: &FormattingOptions,
-    group_modes: &AHashMap<GroupId, Mode>,
+    group_modes: &[Option<Mode>],
     scratch: &mut Vec<FitItem<'d, 'a>>,
 ) {
     match item.doc {
@@ -146,7 +144,7 @@ fn match_fit_doc<'d, 'a>(
     item: FitItem<'d, 'a>,
     max_col: &mut isize,
     options: &FormattingOptions,
-    group_modes: &AHashMap<GroupId, Mode>,
+    group_modes: &[Option<Mode>],
     scratch: &mut Vec<FitItem<'d, 'a>>,
 ) -> FitStep {
     match item.doc {
@@ -223,7 +221,7 @@ fn match_fit_doc<'d, 'a>(
 pub fn fits<'d, 'a>(
     doc: &'d Doc<'a>,
     stack: &[PrintItem<'d, 'a>],
-    group_modes: &AHashMap<GroupId, Mode>,
+    group_modes: &[Option<Mode>],
     mut max_col: isize,
     start_indent: usize,
     options: &FormattingOptions,

@@ -2,6 +2,7 @@ use tower_lsp::lsp_types::Position;
 use tree_sitter::{Node, Parser, Point, Tree};
 
 use super::dedent::{find_base_indent, strip_comments_from_signature_with_base};
+pub use super::kind::node_kind;
 use crate::position::position_to_point;
 
 pub struct KotlinParser {

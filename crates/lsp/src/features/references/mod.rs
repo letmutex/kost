@@ -14,7 +14,10 @@ use std::time::Duration;
 use tower_lsp::lsp_types::{Location, Position, Range, Url};
 use tree_sitter::Node;
 
-pub use filter::{contains_identifier_token, find_producer_names, is_file_candidate};
+pub use filter::{
+    contains_identifier_token, find_producer_names, is_file_candidate,
+    is_file_candidate_before_read,
+};
 pub use hierarchy::conforms_to_container_or_companion;
 pub use local::find_local_references;
 pub use search::{deduplicate_locations, find_workspace_references};

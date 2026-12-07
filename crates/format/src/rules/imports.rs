@@ -1,4 +1,5 @@
 use ahash::AHashSet;
+use smol_str::SmolStr;
 use tree_sitter::Node;
 
 /// Standard Kotlin operator names that must never be pruned as unused imports.
@@ -95,14 +96,11 @@ pub fn clean_identifier_path(node: Node<'_>, source: &str) -> String {
     segments.join(".")
 }
 
-pub fn collect_used_references<'a>(root: Node<'_>, source: &'a str) -> AHashSet<&'a str> {
-    let mut used = AHashSet::with_capacity(256);
-    extract_all_kdoc_references(source, &mut used);
-    collect_refs_with_cursor(root, source, &mut used);
-    used
-}
-
-fn extract_all_kdoc_references<'a>(source: &'a str, used: &mut AHashSet<&'a str>) {
+pub(crate) fn extract_all_kdoc_references_filtered<'a>(
+    source: &'a str,
+    used: &mut AHashSet<&'a str>,
+    candidates: &mut AHashSet<SmolStr>,
+) {
     if !source.contains("/**") {
         return;
     }
@@ -113,60 +111,29 @@ fn extract_all_kdoc_references<'a>(source: &'a str, used: &mut AHashSet<&'a str>
             break;
         };
         let comment = &source[abs_start..abs_start + end + 2];
-        extract_kdoc_from_text(comment, used);
+        extract_kdoc_from_text(comment, used, candidates);
+        if candidates.is_empty() {
+            return;
+        }
         search_idx = abs_start + end + 2;
     }
 }
 
-fn collect_refs_with_cursor<'a>(root: Node<'_>, source: &'a str, used: &mut AHashSet<&'a str>) {
-    let mut cursor = root.walk();
-    let bytes = source.as_bytes();
-    loop {
-        let node = cursor.node();
-        let kind = crate::engine::node_kind(node);
-        let mut skip_children = false;
-
-        if kind == "package_header" || kind == "import_list" || kind == "import_header" {
-            skip_children = true;
-        } else if kind == "simple_identifier" || kind == "type_identifier" || kind == "identifier" {
-            if let Some(slice) = source.get(node.start_byte()..node.end_byte()) {
-                let clean = slice.trim().trim_matches('`');
-                if !clean.is_empty() && !clean.contains('.') {
-                    used.insert(clean);
-                }
-            }
-            skip_children = true;
-        }
-
-        if !skip_children && cursor.goto_first_child() {
-            continue;
-        }
-
-        if !skip_children
-            && bytes.get(node.start_byte()) == Some(&b'`')
-            && let Some(slice) = source.get(node.start_byte()..node.end_byte())
-        {
-            let trimmed = slice.trim();
-            if trimmed.starts_with('`') && trimmed.ends_with('`') && trimmed.len() >= 2 {
-                let clean = trimmed.trim_matches('`');
-                if !clean.is_empty() {
-                    used.insert(clean);
-                }
-            }
-        }
-
-        loop {
-            if cursor.goto_next_sibling() {
-                break;
-            }
-            if !cursor.goto_parent() {
-                return;
-            }
-        }
+fn record_kdoc_ref<'a>(
+    segment: &'a str,
+    used: &mut AHashSet<&'a str>,
+    candidates: &mut AHashSet<SmolStr>,
+) {
+    if candidates.remove(segment) {
+        used.insert(segment);
     }
 }
 
-fn extract_kdoc_from_text<'a>(text: &'a str, used: &mut AHashSet<&'a str>) {
+fn extract_kdoc_from_text<'a>(
+    text: &'a str,
+    used: &mut AHashSet<&'a str>,
+    candidates: &mut AHashSet<SmolStr>,
+) {
     let mut search_idx = 0;
     while let Some(start_bracket) = text[search_idx..].find('[') {
         let actual_start = search_idx + start_bracket + 1;
@@ -175,7 +142,7 @@ fn extract_kdoc_from_text<'a>(text: &'a str, used: &mut AHashSet<&'a str>) {
             for segment in link.trim().trim_matches('`').split('.') {
                 let clean = segment.trim().trim_matches('`');
                 if !clean.is_empty() {
-                    used.insert(clean);
+                    record_kdoc_ref(clean, used, candidates);
                 }
             }
             search_idx = actual_start + end_bracket + 1;
@@ -196,7 +163,7 @@ fn extract_kdoc_from_text<'a>(text: &'a str, used: &mut AHashSet<&'a str>) {
                     });
                     for segment in clean_word.split(['.', '#']) {
                         if !segment.is_empty() {
-                            used.insert(segment);
+                            record_kdoc_ref(segment, used, candidates);
                         }
                     }
                 }
@@ -239,7 +206,7 @@ fn extract_import_details(node: Node<'_>, source: &str) -> (String, Option<Strin
     (full_path, alias, is_wildcard)
 }
 
-fn derive_short_name(full_path: &str, alias: Option<&str>, is_wildcard: bool) -> String {
+pub(crate) fn derive_short_name(full_path: &str, alias: Option<&str>, is_wildcard: bool) -> String {
     if let Some(al) = alias {
         al.trim_matches('`').to_string()
     } else if is_wildcard {
@@ -269,12 +236,10 @@ fn check_same_package(full_path: &str, package_name: Option<&str>) -> bool {
     }
 }
 
-pub fn parse_import_header(
+pub(crate) fn extract_import_target(
     node: Node<'_>,
     source: &str,
-    package_name: Option<&str>,
-    used_references: &AHashSet<&str>,
-) -> Option<ImportEntry> {
+) -> Option<(String, String, Option<String>, bool)> {
     let raw_text = source
         .get(node.start_byte()..node.end_byte())?
         .trim()
@@ -291,6 +256,16 @@ pub fn parse_import_header(
             .to_string();
     }
 
+    Some((raw_text, full_path, alias, is_wildcard))
+}
+
+pub fn parse_import_header(
+    node: Node<'_>,
+    source: &str,
+    package_name: Option<&str>,
+    used_references: &AHashSet<&str>,
+) -> Option<ImportEntry> {
+    let (raw_text, full_path, alias, is_wildcard) = extract_import_target(node, source)?;
     let short_name = derive_short_name(&full_path, alias.as_deref(), is_wildcard);
     let is_used = is_wildcard
         || is_operator_name(&short_name)

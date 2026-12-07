@@ -1,8 +1,6 @@
 pub mod fits;
 pub mod state;
 
-use ahash::AHashMap;
-
 use crate::doc::{Doc, GroupId, IndentKind};
 use crate::options::FormattingOptions;
 use crate::rules::comments::normalize_line_comment;
@@ -12,17 +10,16 @@ use state::{PrintItem, PrintState};
 
 pub struct Printer<'a> {
     options: &'a FormattingOptions,
-    group_modes: AHashMap<GroupId, Mode>,
+    group_modes: Vec<Option<Mode>>,
     debug_trace: bool,
 }
 
 impl<'a> Printer<'a> {
     pub fn new(options: &'a FormattingOptions) -> Self {
-        let debug_trace = std::env::var("KOST_DEBUG_DOC").is_ok();
         Self {
             options,
-            group_modes: AHashMap::default(),
-            debug_trace,
+            group_modes: Vec::new(),
+            debug_trace: crate::engine::debug_doc_enabled(),
         }
     }
 
@@ -130,7 +127,7 @@ impl<'a> Printer<'a> {
         item_mode: Mode,
     ) -> usize {
         let is_broken = group_id
-            .and_then(|gid| self.group_modes.get(&gid).copied())
+            .and_then(|gid| self.group_modes.get(gid.0).copied().flatten())
             .unwrap_or(item_mode)
             == Mode::Broken;
         if is_broken {
@@ -192,7 +189,7 @@ impl<'a> Printer<'a> {
                 flat,
             } => {
                 let is_broken = group_id
-                    .and_then(|gid| self.group_modes.get(&gid).copied())
+                    .and_then(|gid| self.group_modes.get(gid.0).copied().flatten())
                     .unwrap_or(item.mode)
                     == Mode::Broken;
                 let next_doc = if is_broken {
@@ -244,7 +241,10 @@ impl<'a> Printer<'a> {
             );
         let mode = if is_flat { Mode::Flat } else { Mode::Broken };
         if let Some(gid) = id {
-            self.group_modes.insert(gid, mode);
+            if gid.0 >= self.group_modes.len() {
+                self.group_modes.resize(gid.0 + 1, None);
+            }
+            self.group_modes[gid.0] = Some(mode);
         }
         if self.debug_trace {
             eprintln!(

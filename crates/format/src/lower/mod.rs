@@ -18,6 +18,7 @@ pub mod control_utils;
 pub mod cst_norm;
 pub mod decl;
 pub mod destructuring;
+mod dispatch;
 pub mod func;
 pub mod imports;
 pub mod lambda;
@@ -35,62 +36,57 @@ pub mod when_expr;
 use tree_sitter::Node;
 
 use crate::doc::Doc;
-use crate::engine::node_kind;
 use crate::lower::chain::format_chain_spine;
-use crate::lower::chain_step::{flatten_spine, is_spine_root};
+use crate::lower::chain_step::flatten_spine;
 pub use crate::lower::context::LowerContext;
+use crate::lower::dispatch::{LowerKind, lookup_lower_kind};
 use crate::verbatim::lower_verbatim;
 
-fn lower_declaration_node<'a>(
+#[inline]
+fn lower_decl_dispatch<'a>(
+    dispatch: LowerKind,
     node: Node<'a>,
-    kind: &str,
     ctx: &LowerContext<'a, '_>,
 ) -> Option<Doc<'a>> {
-    let doc = match kind {
-        "class_declaration"
-        | "interface_declaration"
-        | "companion_object"
-        | "object_declaration"
-        | "object_literal" => decl::lower_class_declaration(node, ctx, &lower_node),
-        "class_body" | "enum_class_body" => class_body::lower_class_body(node, ctx, &lower_node),
-        "enum_entry" => class_body::lower_enum_entry(node, ctx, &lower_node),
-        "function_declaration" | "anonymous_function" => {
-            func::lower_function_declaration(node, ctx, &lower_node)
+    let doc = match dispatch {
+        LowerKind::ClassDeclaration => decl::lower_class_declaration(node, ctx, &lower_node),
+        LowerKind::ClassBody => class_body::lower_class_body(node, ctx, &lower_node),
+        LowerKind::EnumEntry => class_body::lower_enum_entry(node, ctx, &lower_node),
+        LowerKind::FunctionDeclaration => func::lower_function_declaration(node, ctx, &lower_node),
+        LowerKind::Accessor => func::lower_accessor(node, ctx, &lower_node),
+        LowerKind::PropertyDeclaration => {
+            property::lower_property_declaration(node, ctx, &lower_node)
         }
-        "getter" | "setter" => func::lower_accessor(node, ctx, &lower_node),
-        "property_declaration" => property::lower_property_declaration(node, ctx, &lower_node),
-        "variable_declaration" => property::lower_variable_declaration(node, ctx, &lower_node),
-        "parameter" | "class_parameter" | "parameter_with_optional_type" => {
-            params::lower_parameter(node, ctx, &lower_node)
+        LowerKind::VariableDeclaration => {
+            property::lower_variable_declaration(node, ctx, &lower_node)
         }
-        "multi_variable_declaration" => {
+        LowerKind::Parameter => params::lower_parameter(node, ctx, &lower_node),
+        LowerKind::MultiVariableDeclaration => {
             destructuring::lower_multi_variable_declaration(node, ctx, &lower_node)
         }
-        "destructuring_declaration" => {
+        LowerKind::DestructuringDeclaration => {
             assignment::lower_destructuring_declaration(node, ctx, &lower_node)
         }
-        "backing_field" => backing_field::lower_backing_field(node, ctx, &lower_node),
-        "primary_constructor" => constructors::lower_primary_constructor(node, ctx, &lower_node),
-        "secondary_constructor" => {
+        LowerKind::BackingField => backing_field::lower_backing_field(node, ctx, &lower_node),
+        LowerKind::PrimaryConstructor => {
+            constructors::lower_primary_constructor(node, ctx, &lower_node)
+        }
+        LowerKind::SecondaryConstructor => {
             constructors::lower_secondary_constructor(node, ctx, &lower_node)
         }
-        "constructor_delegation_call" => {
+        LowerKind::ConstructorDelegationCall => {
             constructors::lower_constructor_delegation_call(node, ctx, &lower_node)
         }
-        "anonymous_initializer" => class_body::lower_anonymous_initializer(node, ctx, &lower_node),
-        "type_alias" | "typealias" => types::lower_type_alias(node, ctx, &lower_node),
-        "type_parameter" | "type_constraint" => types::lower_type_parameter(node, ctx, &lower_node),
-        "delegation_specifier" | "explicit_delegation" => {
-            types::lower_delegation_specifier(node, ctx, &lower_node)
+        LowerKind::AnonymousInitializer => {
+            class_body::lower_anonymous_initializer(node, ctx, &lower_node)
         }
-        "modifiers"
-        | "type_modifiers"
-        | "parameter_modifiers"
-        | "type_parameter_modifiers"
-        | "type_projection_modifiers" => annotation::lower_modifiers(node, ctx, &lower_node),
-        "file_annotation" => annotation::lower_file_annotation(node, ctx, &lower_node),
-        "annotation" => annotation::lower_annotation(node, ctx, &lower_node),
-        "context_receiver" | "context_parameters" => {
+        LowerKind::TypeAlias => types::lower_type_alias(node, ctx, &lower_node),
+        LowerKind::TypeParameter => types::lower_type_parameter(node, ctx, &lower_node),
+        LowerKind::DelegationSpecifier => types::lower_delegation_specifier(node, ctx, &lower_node),
+        LowerKind::Modifiers => annotation::lower_modifiers(node, ctx, &lower_node),
+        LowerKind::FileAnnotation => annotation::lower_file_annotation(node, ctx, &lower_node),
+        LowerKind::Annotation => annotation::lower_annotation(node, ctx, &lower_node),
+        LowerKind::ContextReceiver => {
             context_receiver::lower_context_receiver(node, ctx, &lower_node)
         }
         _ => return None,
@@ -98,134 +94,118 @@ fn lower_declaration_node<'a>(
     Some(doc)
 }
 
-fn lower_expression_node<'a>(
+#[inline]
+fn lower_expr_dispatch<'a>(
+    dispatch: LowerKind,
     node: Node<'a>,
-    kind: &str,
     ctx: &LowerContext<'a, '_>,
-) -> Option<Doc<'a>> {
-    let doc = match kind {
-        "assignment" => assignment::lower_assignment(node, ctx, &lower_node),
-        "type_parameters" | "type_arguments" => types::lower_type_list(node, ctx, &lower_node),
-        "type_constraints" => types::lower_type_constraints(node, ctx, &lower_node),
-        "user_type" => types::lower_user_type(node, ctx, &lower_node),
-        "_simple_user_type" => types::lower_simple_user_type(node, ctx, &lower_node),
-        "type_projection" => types::lower_type_projection(node, ctx, &lower_node),
-        "nullable_type" => types::lower_nullable_type(node, ctx, &lower_node),
-        "function_type" => types::lower_function_type(node, ctx, &lower_node),
-        "not_nullable_type" => types::lower_not_nullable_type(node, ctx, &lower_node),
-        "lambda_literal" => lambda::lower_lambda_literal(node, ctx, &lower_node),
-        "annotated_lambda" => lambda::lower_annotated_lambda(node, ctx, &lower_node),
-        "lambda_parameters" => lambda_params::lower_lambda_parameters(node, ctx, &lower_node).0,
-        "if_expression" => control::lower_if_expression(node, ctx, &lower_node),
-        "when_expression" => when_expr::lower_when_expression(node, ctx, &lower_node),
-        "when_entry" => when_expr::lower_when_entry(node, ctx, &lower_node),
-        "when_subject" => when_expr::lower_when_subject(node, ctx, &lower_node),
-        "guard_condition" => when_expr::lower_guard_condition(node, ctx, &lower_node),
-        "try_expression" => try_catch::lower_try_expression(node, ctx, &lower_node),
-        "catch_block" => try_catch::lower_catch_block(node, ctx, &lower_node),
-        "finally_block" => try_catch::lower_finally_block(node, ctx, &lower_node),
-        "for_statement" => loops::lower_for_statement(node, ctx, &lower_node),
-        "while_statement" => loops::lower_while_statement(node, ctx, &lower_node),
-        "do_while_statement" => loops::lower_do_while_statement(node, ctx, &lower_node),
-        "jump_expression" => control_utils::lower_jump_expression(node, ctx, &lower_node),
-        "binary_expression"
-        | "elvis_expression"
-        | "infix_expression"
-        | "range_expression"
-        | "additive_expression"
-        | "multiplicative_expression"
-        | "comparison_expression"
-        | "equality_expression"
-        | "conjunction_expression"
-        | "disjunction_expression" => binary::lower_binary_expression(node, ctx, &lower_node),
-        "prefix_expression" => unary::lower_prefix_expression(node, ctx, &lower_node),
-        "postfix_expression" => unary::lower_postfix_expression(node, ctx, &lower_node),
-        "as_expression" | "check_expression" => {
+) -> Doc<'a> {
+    match dispatch {
+        LowerKind::Assignment => assignment::lower_assignment(node, ctx, &lower_node),
+        LowerKind::TypeConstraints => types::lower_type_constraints(node, ctx, &lower_node),
+        LowerKind::UserType => types::lower_user_type(node, ctx, &lower_node),
+        LowerKind::SimpleUserType => types::lower_simple_user_type(node, ctx, &lower_node),
+        LowerKind::TypeProjection => types::lower_type_projection(node, ctx, &lower_node),
+        LowerKind::NullableType => types::lower_nullable_type(node, ctx, &lower_node),
+        LowerKind::FunctionType => types::lower_function_type(node, ctx, &lower_node),
+        LowerKind::NotNullableType => types::lower_not_nullable_type(node, ctx, &lower_node),
+        LowerKind::LambdaLiteral => lambda::lower_lambda_literal(node, ctx, &lower_node),
+        LowerKind::AnnotatedLambda => lambda::lower_annotated_lambda(node, ctx, &lower_node),
+        LowerKind::LambdaParameters => {
+            lambda_params::lower_lambda_parameters(node, ctx, &lower_node).0
+        }
+        LowerKind::IfExpression => control::lower_if_expression(node, ctx, &lower_node),
+        LowerKind::WhenExpression => when_expr::lower_when_expression(node, ctx, &lower_node),
+        LowerKind::WhenEntry => when_expr::lower_when_entry(node, ctx, &lower_node),
+        LowerKind::WhenSubject => when_expr::lower_when_subject(node, ctx, &lower_node),
+        LowerKind::GuardCondition => when_expr::lower_guard_condition(node, ctx, &lower_node),
+        LowerKind::TryExpression => try_catch::lower_try_expression(node, ctx, &lower_node),
+        LowerKind::CatchBlock => try_catch::lower_catch_block(node, ctx, &lower_node),
+        LowerKind::FinallyBlock => try_catch::lower_finally_block(node, ctx, &lower_node),
+        LowerKind::ForStatement => loops::lower_for_statement(node, ctx, &lower_node),
+        LowerKind::WhileStatement => loops::lower_while_statement(node, ctx, &lower_node),
+        LowerKind::DoWhileStatement => loops::lower_do_while_statement(node, ctx, &lower_node),
+        LowerKind::JumpExpression => control_utils::lower_jump_expression(node, ctx, &lower_node),
+        LowerKind::BinaryExpression => binary::lower_binary_expression(node, ctx, &lower_node),
+        LowerKind::PrefixExpression => unary::lower_prefix_expression(node, ctx, &lower_node),
+        LowerKind::AsOrCheckExpression => {
             binary::lower_as_or_check_expression(node, ctx, &lower_node)
         }
-        "callable_reference" => types::lower_callable_reference(node, ctx, &lower_node),
-        "value_argument" => params::lower_value_argument(node, ctx, &lower_node),
-        "string_literal" | "multiline_string_literal" => strings::lower_string_literal(node, ctx),
-        "annotated_expression" => unary::lower_prefix_expression(node, ctx, &lower_node),
-        "type_test" | "range_test" => {
+        LowerKind::CallableReference => types::lower_callable_reference(node, ctx, &lower_node),
+        LowerKind::ValueArgument => params::lower_value_argument(node, ctx, &lower_node),
+        LowerKind::StringLiteral => strings::lower_string_literal(node, ctx),
+        LowerKind::TypeOrRangeTest => {
             control_utils::lower_type_or_range_test(node, ctx, &lower_node)
         }
-        "shebang_line" => Doc::text(ctx.node_text(&node)),
-        "block" | "function_body" | "statements" | "control_structure_body" => {
-            block::lower_block_node(node, ctx, &lower_node)
-        }
-        _ => return None,
-    };
-    Some(doc)
+        LowerKind::BlockNode => block::lower_block_node(node, ctx, &lower_node),
+        _ => lower_verbatim(node, ctx.source),
+    }
 }
 
 pub fn lower_node<'a>(node: Node<'a>, ctx: &LowerContext<'a, '_>) -> Doc<'a> {
-    let kind = node_kind(node);
-
-    if kind == ";" {
-        return if ctx.is_redundant_semicolon(&node) {
-            Doc::empty()
-        } else {
-            Doc::text(";")
-        };
-    }
-
-    if kind == "line_comment" {
-        return Doc::line_comment(ctx.node_text(&node), false, false);
-    }
-    if kind == "comment" || kind == "multiline_comment" {
-        let text = ctx.node_text(&node);
-        if text.starts_with("/**") {
-            return crate::rules::kdoc::format_kdoc(text, ctx.options.max_width);
-        }
-        return Doc::text(text);
-    }
-
-    if is_spine_root(&node) {
-        let (receiver, segments) = flatten_spine(node, ctx);
-        if receiver.id() != node.id() || !segments.is_empty() {
-            return format_chain_spine(receiver, segments, ctx, &lower_node);
-        }
-    }
-
-    match kind {
-        "source_file" => source_file::lower_source_file(node, ctx, &lower_node),
-        "package_header" => imports::lower_package_header(node, ctx, &lower_node),
-        "import_list" => imports::lower_import_list(node, ctx, &lower_node),
-        "function_value_parameters"
-        | "function_type_parameters"
-        | "class_parameters"
-        | "value_arguments"
-        | "indexing_suffix"
-        | "collection_literal"
-        | "type_parameters"
-        | "type_arguments" => params::lower_delimited_list_node(node, ctx, &lower_node),
-        "parenthesized_expression" | "parenthesized_type" | "parenthesized_user_type" => {
-            lower_parenthesized(node, ctx)
-        }
-        "constructor_invocation"
-        | "unescaped_annotation"
-        | "when_condition"
-        | "directly_assignable_expression"
-        | "delegation_specifiers"
-        | "interpolated_expression"
-        | "spread_expression" => lower_transparent_wrapper(node, ctx),
-        _ => {
-            if let Some(doc) = lower_declaration_node(node, kind, ctx) {
-                doc
-            } else if let Some(doc) = lower_expression_node(node, kind, ctx) {
-                doc
-            } else if node.child_count() == 0 || kind == "character_literal" {
+    let dispatch = lookup_lower_kind(node.kind_id());
+    match dispatch {
+        LowerKind::Fallback => {
+            if node.child_count() == 0 {
                 Doc::text(ctx.node_text(&node))
             } else {
                 lower_verbatim(node, ctx.source)
             }
         }
+        LowerKind::LeafText => Doc::text(ctx.node_text(&node)),
+        LowerKind::Semicolon => {
+            if ctx.is_redundant_semicolon(&node) {
+                Doc::empty()
+            } else {
+                Doc::text(";")
+            }
+        }
+        LowerKind::LineComment => Doc::line_comment(ctx.node_text(&node), false, false),
+        LowerKind::BlockComment => {
+            let text = ctx.node_text(&node);
+            if text.starts_with("/**") {
+                crate::rules::kdoc::format_kdoc(text, ctx.options.max_width)
+            } else {
+                Doc::text(text)
+            }
+        }
+        LowerKind::Spine => {
+            let (receiver, segments) = flatten_spine(node, ctx);
+            if receiver.id() != node.id() || !segments.is_empty() {
+                format_chain_spine(receiver, segments, ctx, &lower_node)
+            } else if node.child_count() == 0 {
+                Doc::text(ctx.node_text(&node))
+            } else {
+                lower_verbatim(node, ctx.source)
+            }
+        }
+        LowerKind::SpineOrPostfix => {
+            let (receiver, segments) = flatten_spine(node, ctx);
+            if receiver.id() != node.id() || !segments.is_empty() {
+                format_chain_spine(receiver, segments, ctx, &lower_node)
+            } else {
+                unary::lower_postfix_expression(node, ctx, &lower_node)
+            }
+        }
+        LowerKind::SourceFile => source_file::lower_source_file(node, ctx, &lower_node),
+        LowerKind::PackageHeader => imports::lower_package_header(node, ctx, &lower_node),
+        LowerKind::ImportList => imports::lower_import_list(node, ctx, &lower_node),
+        LowerKind::DelimitedList => params::lower_delimited_list_node(node, ctx, &lower_node),
+        LowerKind::Parenthesized => lower_parenthesized(node, ctx),
+        LowerKind::TransparentWrapper => lower_transparent_wrapper(node, ctx),
+        _ => lower_decl_dispatch(dispatch, node, ctx)
+            .unwrap_or_else(|| lower_expr_dispatch(dispatch, node, ctx)),
     }
 }
 
 fn lower_transparent_wrapper<'a>(node: Node<'a>, ctx: &LowerContext<'a, '_>) -> Doc<'a> {
-    let mut docs = Vec::new();
+    let count = node.child_count();
+    if count == 1
+        && let Some(only_child) = node.child(0)
+    {
+        return lower_node(only_child, ctx);
+    }
+    let mut docs = Vec::with_capacity(count);
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         docs.push(lower_node(child, ctx));
@@ -234,11 +214,11 @@ fn lower_transparent_wrapper<'a>(node: Node<'a>, ctx: &LowerContext<'a, '_>) -> 
 }
 
 fn lower_parenthesized<'a>(node: Node<'a>, ctx: &LowerContext<'a, '_>) -> Doc<'a> {
-    let mut docs = Vec::new();
+    let mut docs = Vec::with_capacity(node.child_count());
     docs.push(Doc::text("("));
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        let kind = child.kind();
+        let kind = crate::engine::node_kind(child);
         if kind != "(" && kind != ")" {
             docs.push(lower_node(child, ctx));
         }

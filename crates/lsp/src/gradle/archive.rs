@@ -100,7 +100,8 @@ impl ArchiveIndexer {
             .par_iter()
             .map(|path| Self::index_archive_with_metric(path, prefer_sources))
             .collect();
-        let mut all_symbols = Vec::new();
+        let total_symbols: usize = results.iter().map(|(syms, _)| syms.len()).sum();
+        let mut all_symbols = Vec::with_capacity(total_symbols);
         let mut all_metrics = Vec::with_capacity(results.len());
         for (syms, metric) in results {
             all_symbols.extend(syms);
@@ -144,6 +145,11 @@ impl ArchiveIndexer {
     ) -> Vec<PendingEntry> {
         let mut pending = Vec::new();
         for i in 0..zip.len() {
+            if let Some(Ok(name)) = zip.name_for_index(i)
+                && classify_archive_entry(&name).is_none()
+            {
+                continue;
+            }
             let Ok(mut entry) = zip.by_index(i) else {
                 continue;
             };
@@ -153,34 +159,55 @@ impl ArchiveIndexer {
             let Ok(entry_name) = entry.name() else {
                 continue;
             };
-            let is_source = entry_name.ends_with(".kt") || entry_name.ends_with(".kts");
-            let is_class = entry_name.ends_with(".class")
-                && !entry_name.contains('$')
-                && !entry_name.ends_with("module-info.class");
+            let Some(kind) = classify_archive_entry(&entry_name) else {
+                continue;
+            };
 
-            if is_source {
-                let name = entry_name.to_string();
-                let mut content = String::with_capacity(entry.size() as usize);
-                if entry.read_to_string(&mut content).is_ok() {
-                    pending.push(PendingEntry {
-                        name,
-                        url_prefix: url_prefix.clone(),
-                        payload: EntryPayload::Source(content),
-                    });
+            let name = entry_name.to_string();
+            match kind {
+                ArchiveEntryKind::Source => {
+                    let mut content = String::with_capacity(entry.size() as usize);
+                    if entry.read_to_string(&mut content).is_ok() {
+                        pending.push(PendingEntry {
+                            name,
+                            url_prefix: url_prefix.clone(),
+                            payload: EntryPayload::Source(content),
+                        });
+                    }
                 }
-            } else if is_class {
-                let name = entry_name.to_string();
-                let mut bytes = Vec::with_capacity(entry.size() as usize);
-                if entry.read_to_end(&mut bytes).is_ok() {
-                    pending.push(PendingEntry {
-                        name,
-                        url_prefix: url_prefix.clone(),
-                        payload: EntryPayload::Bytecode(bytes),
-                    });
+                ArchiveEntryKind::Bytecode => {
+                    let mut bytes = Vec::with_capacity(entry.size() as usize);
+                    if entry.read_to_end(&mut bytes).is_ok() {
+                        pending.push(PendingEntry {
+                            name,
+                            url_prefix: url_prefix.clone(),
+                            payload: EntryPayload::Bytecode(bytes),
+                        });
+                    }
                 }
             }
         }
         pending
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveEntryKind {
+    Source,
+    Bytecode,
+}
+
+#[inline]
+fn classify_archive_entry(entry_name: &str) -> Option<ArchiveEntryKind> {
+    if entry_name.ends_with(".kt") || entry_name.ends_with(".kts") {
+        Some(ArchiveEntryKind::Source)
+    } else if entry_name.ends_with(".class")
+        && !entry_name.contains('$')
+        && !entry_name.ends_with("module-info.class")
+    {
+        Some(ArchiveEntryKind::Bytecode)
+    } else {
+        None
     }
 }
 

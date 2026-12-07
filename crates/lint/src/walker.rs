@@ -258,8 +258,7 @@ fn dispatch_pre_rules(node: tree_sitter::Node, kind: &str, source: &[u8], ctx: &
         run_rule_indices(specific, ctx, &mut apply);
     }
     if !ctx.registry.ast_catch_all.is_empty() {
-        let catch_all = ctx.registry.ast_catch_all.clone();
-        run_rule_indices(&catch_all, ctx, &mut apply);
+        run_rule_indices(&ctx.registry.ast_catch_all, ctx, &mut apply);
     }
 }
 
@@ -287,8 +286,7 @@ fn dispatch_post_rules(node: tree_sitter::Node, kind: &str, source: &[u8], ctx: 
         run_rule_indices(specific, ctx, &mut apply);
     }
     if !ctx.registry.ast_post_catch_all.is_empty() {
-        let catch_all = ctx.registry.ast_post_catch_all.clone();
-        run_rule_indices(&catch_all, ctx, &mut apply);
+        run_rule_indices(&ctx.registry.ast_post_catch_all, ctx, &mut apply);
     }
 }
 

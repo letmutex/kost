@@ -42,7 +42,8 @@ pub fn format_file(
     let clean_source = source.strip_prefix('\u{feff}').unwrap_or(source);
 
     // 2. Normalize input to '\n' to ensure consistent AST offsets and column measuring
-    let normalized = if clean_source.contains("\r\n") {
+    let has_crlf = clean_source.contains("\r\n");
+    let normalized = if has_crlf {
         std::borrow::Cow::Owned(clean_source.replace("\r\n", "\n"))
     } else if clean_source.contains('\r') {
         std::borrow::Cow::Owned(clean_source.replace('\r', "\n"))
@@ -73,7 +74,7 @@ pub fn format_file(
         }
         Some(common::editorconfig::EndOfLine::Cr) => Ok(formatted_normalized.replace('\n', "\r")),
         Some(common::editorconfig::EndOfLine::Lf) => Ok(formatted_normalized),
-        None if clean_source.contains("\r\n") => Ok(formatted_normalized.replace('\n', "\r\n")),
+        None if has_crlf => Ok(formatted_normalized.replace('\n', "\r\n")),
         None => Ok(formatted_normalized),
     }
 }

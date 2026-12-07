@@ -6,6 +6,7 @@ pub mod dedent;
 pub mod doc;
 pub mod doc_link;
 pub mod hierarchy;
+pub mod kind;
 pub mod modifiers;
 pub mod parser;
 pub mod position;

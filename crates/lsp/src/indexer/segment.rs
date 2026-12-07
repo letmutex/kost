@@ -117,14 +117,14 @@ impl IndexSegment {
         self.files.insert(url, file_symbols);
     }
 
-    pub fn merge(&mut self, other: IndexSegment) {
+    pub fn merge(&mut self, mut other: IndexSegment) {
+        if other.files.len() > self.files.len() {
+            std::mem::swap(self, &mut other);
+            std::mem::swap(&mut self.key, &mut other.key);
+        }
         self.files.extend(other.files);
-        for (k, mut v) in other.name_to_decls {
-            self.name_to_decls.entry(k).or_default().append(&mut v);
-        }
-        for (k, mut v) in other.container_to_decls {
-            self.container_to_decls.entry(k).or_default().append(&mut v);
-        }
+        super::types::merge_decl_map(&mut self.name_to_decls, other.name_to_decls);
+        super::types::merge_decl_map(&mut self.container_to_decls, other.container_to_decls);
         self.top_level_decls.extend(other.top_level_decls);
         self.class_supertypes.extend(other.class_supertypes);
         self.type_aliases.extend(other.type_aliases);

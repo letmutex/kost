@@ -63,6 +63,12 @@ pub fn lower_value_argument<'a>(
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) -> Doc<'a> {
+    if node.child_count() == 1
+        && let Some(only_child) = node.child(0)
+    {
+        return lower_fn(only_child, ctx);
+    }
+
     let mut name_node = None;
     let mut op_node = None;
     let mut rhs_node = None;
@@ -71,7 +77,7 @@ pub fn lower_value_argument<'a>(
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        let kind = child.kind();
+        let kind = crate::engine::node_kind(child);
         if kind == "=" {
             op_node = Some(child);
         } else if op_node.is_none() && kind == "simple_identifier" {
