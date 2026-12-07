@@ -70,12 +70,8 @@ impl WorkspaceIndex {
         let file_urls: Vec<Url> = segment.files.keys().cloned().collect();
 
         self.files.extend(segment.files);
-        for (k, mut v) in segment.name_to_decls {
-            self.name_to_decls.entry(k).or_default().append(&mut v);
-        }
-        for (k, mut v) in segment.container_to_decls {
-            self.container_to_decls.entry(k).or_default().append(&mut v);
-        }
+        types::merge_decl_map(&mut self.name_to_decls, segment.name_to_decls);
+        types::merge_decl_map(&mut self.container_to_decls, segment.container_to_decls);
         self.top_level_decls.extend(segment.top_level_decls);
         self.class_supertypes.extend(segment.class_supertypes);
         self.type_aliases.extend(segment.type_aliases);
@@ -99,6 +95,14 @@ impl WorkspaceIndex {
     }
 
     pub fn insert_batch(&mut self, batch: Vec<(Url, FileSymbols)>) {
+        if self.files.is_empty() {
+            let total_decls: usize = batch.iter().map(|(_, fs)| fs.declarations.len()).sum();
+            let total_supertypes: usize =
+                batch.iter().map(|(_, fs)| fs.class_supertypes.len()).sum();
+            self.name_to_decls.reserve(total_decls / 2);
+            self.container_to_decls.reserve(batch.len());
+            self.class_supertypes.reserve(total_supertypes);
+        }
         self.files.reserve(batch.len());
         self.top_level_decls.reserve(batch.len() * 2);
         for (url, file_symbols) in batch {

@@ -43,6 +43,9 @@ fn find_call_arguments_and_trailing_lambda(
             "value_arguments" => arguments = Some(child),
             "lambda_literal" | "annotated_lambda" => lambda = Some(child),
             "call_suffix" => {
+                if child.child_count() < 2 {
+                    continue;
+                }
                 let mut suffix_cursor = child.walk();
                 for suffix_child in child.children(&mut suffix_cursor) {
                     match crate::registry::node_kind(suffix_child) {

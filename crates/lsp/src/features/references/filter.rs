@@ -1,3 +1,4 @@
+use ahash::AHashSet;
 use smol_str::SmolStr;
 use tower_lsp::lsp_types::Url;
 
@@ -89,6 +90,108 @@ pub(crate) fn import_matches_target(imp: &ImportItem, target_name: &str, pkg: &s
     false
 }
 
+pub struct ContainerFilterContext {
+    pub token_names: Vec<SmolStr>,
+}
+
+fn collect_subtype_tokens(
+    index: &WorkspaceIndex,
+    simple_container: &str,
+    push_unique: &mut impl FnMut(&str),
+) {
+    for (subclass_name, supertypes) in &index.class_supertypes {
+        let matches_container = supertypes.iter().any(|supertype_name| {
+            let clean_super = supertype_name
+                .split('<')
+                .next()
+                .unwrap_or(supertype_name)
+                .trim();
+            clean_super == simple_container
+                || clean_super
+                    .strip_suffix(simple_container)
+                    .is_some_and(|prefix| prefix.ends_with('.'))
+        });
+        if matches_container {
+            let simple_subclass = subclass_name.rsplit('.').next().unwrap_or(subclass_name);
+            push_unique(simple_subclass);
+        }
+    }
+}
+
+fn collect_supertype_tokens(
+    index: &WorkspaceIndex,
+    simple_container: &str,
+    push_unique: &mut impl FnMut(&str),
+) {
+    for supertype in index.get_all_supertypes(simple_container) {
+        let clean = supertype
+            .split(['<', '?'])
+            .next()
+            .unwrap_or(&supertype)
+            .trim();
+        let simple = clean.rsplit('.').next().unwrap_or(clean);
+        push_unique(simple);
+    }
+}
+
+fn collect_type_alias_tokens(
+    index: &WorkspaceIndex,
+    simple_container: &str,
+    push_unique: &mut impl FnMut(&str),
+) {
+    for (alias_name, target_type) in &index.type_aliases {
+        if contains_identifier_token(target_type, simple_container) {
+            push_unique(alias_name);
+        }
+    }
+}
+
+impl ContainerFilterContext {
+    pub fn build(index: &WorkspaceIndex, target: &ReferenceTarget) -> Self {
+        let Some(ref container) = target.container_name else {
+            return Self {
+                token_names: Vec::new(),
+            };
+        };
+        if target.is_extension {
+            return Self {
+                token_names: Vec::new(),
+            };
+        }
+
+        let clean_container = container.strip_suffix(".Companion").unwrap_or(container);
+        let simple_container = clean_container
+            .rsplit('.')
+            .next()
+            .unwrap_or(clean_container);
+
+        let mut seen: AHashSet<SmolStr> = AHashSet::new();
+        let mut token_names: Vec<SmolStr> = Vec::new();
+        let mut push_unique = |name: &str| {
+            if !name.is_empty() && !seen.contains(name) {
+                let smol = SmolStr::new(name);
+                seen.insert(smol.clone());
+                token_names.push(smol);
+            }
+        };
+
+        push_unique(simple_container);
+        collect_subtype_tokens(index, simple_container, &mut push_unique);
+        if target.is_override {
+            collect_supertype_tokens(index, simple_container, &mut push_unique);
+        }
+        collect_type_alias_tokens(index, simple_container, &mut push_unique);
+
+        for producer in find_producer_names(index, simple_container) {
+            if seen.insert(producer.clone()) {
+                token_names.push(producer);
+            }
+        }
+
+        Self { token_names }
+    }
+}
+
 pub fn is_file_candidate(
     index: &WorkspaceIndex,
     cand_url: &Url,
@@ -97,33 +200,56 @@ pub fn is_file_candidate(
     is_top_level: bool,
     source: &str,
 ) -> bool {
-    let clean_container = target
-        .container_name
-        .as_deref()
-        .map(|container| container.strip_suffix(".Companion").unwrap_or(container));
-    let simple_container = clean_container.map(|clean| clean.rsplit('.').next().unwrap_or(clean));
-    let producers = simple_container
-        .map(|simple| find_producer_names(index, simple))
-        .unwrap_or_default();
-    is_file_candidate_with_producers(
+    let filter_ctx = ContainerFilterContext::build(index, target);
+    is_file_candidate_with_context(
         index,
         cand_url,
         target,
         target_pkg,
         is_top_level,
         source,
-        &producers,
+        &filter_ctx,
     )
 }
 
-pub fn is_file_candidate_with_producers(
+pub fn is_file_candidate_before_read(
+    index: &WorkspaceIndex,
+    cand_url: &Url,
+    target: &ReferenceTarget,
+    target_pkg: Option<&str>,
+    is_top_level: bool,
+) -> bool {
+    if is_top_level
+        || !target.is_extension
+        || target.container_name.is_none()
+        || cand_url == &target.location.uri
+    {
+        return true;
+    }
+    let Some(pkg) = target_pkg else {
+        return true;
+    };
+    if DEFAULT_KOTLIN_PACKAGES.contains(&pkg) {
+        return true;
+    }
+    let Some(file_syms) = index.files.get(cand_url) else {
+        return true;
+    };
+    file_syms.package_name.as_deref() == Some(pkg)
+        || file_syms
+            .imports
+            .iter()
+            .any(|import_item| import_matches_target(import_item, &target.name, pkg))
+}
+
+pub fn is_file_candidate_with_context(
     index: &WorkspaceIndex,
     cand_url: &Url,
     target: &ReferenceTarget,
     target_pkg: Option<&str>,
     is_top_level: bool,
     source: &str,
-    producer_names: &[SmolStr],
+    filter_ctx: &ContainerFilterContext,
 ) -> bool {
     if !contains_identifier_token(source, &target.name) {
         return false;
@@ -153,110 +279,22 @@ pub fn is_file_candidate_with_producers(
         return in_same_pkg || has_import || source.contains(pkg);
     }
 
-    if let Some(ref container) = target.container_name {
-        return is_container_candidate(
-            index,
-            file_syms,
-            target,
-            container,
-            pkg,
-            source,
-            producer_names,
-        );
+    if target.container_name.is_some() {
+        if target.is_extension {
+            let in_same_pkg = file_syms.package_name.as_deref() == Some(pkg);
+            let has_import = file_syms
+                .imports
+                .iter()
+                .any(|import_item| import_matches_target(import_item, &target.name, pkg));
+            return in_same_pkg || has_import;
+        }
+        return filter_ctx
+            .token_names
+            .iter()
+            .any(|token| contains_identifier_token(source, token.as_str()));
     }
 
     true
-}
-
-fn is_container_candidate(
-    index: &WorkspaceIndex,
-    file_syms: &crate::indexer::FileSymbols,
-    target: &ReferenceTarget,
-    container: &str,
-    pkg: &str,
-    source: &str,
-    producer_names: &[SmolStr],
-) -> bool {
-    if target.is_extension {
-        let in_same_pkg = file_syms.package_name.as_deref() == Some(pkg);
-        let has_import = file_syms
-            .imports
-            .iter()
-            .any(|import_item| import_matches_target(import_item, &target.name, pkg));
-        return in_same_pkg || has_import;
-    }
-
-    let clean_container = container.strip_suffix(".Companion").unwrap_or(container);
-    let simple_container = clean_container
-        .rsplit('.')
-        .next()
-        .unwrap_or(clean_container);
-    if contains_identifier_token(source, simple_container) {
-        return true;
-    }
-
-    if has_subtype_token(index, simple_container, source) {
-        return true;
-    }
-
-    if target.is_override && has_supertype_token(index, simple_container, source) {
-        return true;
-    }
-
-    if has_type_alias_token(index, simple_container, source) {
-        return true;
-    }
-
-    has_producer_token(source, producer_names)
-}
-
-fn has_supertype_token(index: &WorkspaceIndex, container_name: &str, source: &str) -> bool {
-    for supertype in index.get_all_supertypes(container_name) {
-        let clean = supertype
-            .split(['<', '?'])
-            .next()
-            .unwrap_or(&supertype)
-            .trim();
-        let simple = clean.rsplit('.').next().unwrap_or(clean);
-        if contains_identifier_token(source, simple) {
-            return true;
-        }
-    }
-    false
-}
-
-fn has_subtype_token(index: &WorkspaceIndex, container_name: &str, source: &str) -> bool {
-    for (subclass_name, supertypes) in &index.class_supertypes {
-        let matches_container = supertypes.iter().any(|supertype_name| {
-            let clean_super = supertype_name
-                .split('<')
-                .next()
-                .unwrap_or(supertype_name)
-                .trim();
-            clean_super == container_name
-                || clean_super
-                    .strip_suffix(container_name)
-                    .is_some_and(|prefix| prefix.ends_with('.'))
-        });
-        if matches_container {
-            let simple_subclass = subclass_name.rsplit('.').next().unwrap_or(subclass_name);
-            if contains_identifier_token(source, simple_subclass) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn has_type_alias_token(index: &WorkspaceIndex, container_name: &str, source: &str) -> bool {
-    for (alias_name, target_type) in &index.type_aliases {
-        if contains_identifier_token(target_type, container_name)
-            && contains_identifier_token(source, alias_name)
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn decl_produces_container(decl: &crate::indexer::DeclarationItem, container_name: &str) -> bool {
@@ -281,13 +319,4 @@ pub fn find_producer_names(index: &WorkspaceIndex, container_name: &str) -> Vec<
         }
     }
     producers
-}
-
-fn has_producer_token(source: &str, producer_names: &[SmolStr]) -> bool {
-    for producer in producer_names {
-        if contains_identifier_token(source, producer.as_str()) {
-            return true;
-        }
-    }
-    false
 }

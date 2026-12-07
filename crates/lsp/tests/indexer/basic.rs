@@ -263,3 +263,20 @@ fn is_subclass_of_matches_nullable_class_type() {
     assert!(index.is_subclass_of("Child", "Parent?"));
     assert!(index.is_subclass_of("Child?", "Parent?"));
 }
+
+#[test]
+fn merge_preserves_target_segment_key_when_other_is_larger() {
+    let primary_key = SegmentKey::from("primary");
+    let incoming_key = SegmentKey::from("incoming");
+
+    let mut target = IndexSegment::new(primary_key.clone());
+    target.insert_file_symbols(Url::parse("file:///a.kt").unwrap(), FileSymbols::default());
+
+    let mut other = IndexSegment::new(incoming_key);
+    other.insert_file_symbols(Url::parse("file:///b.kt").unwrap(), FileSymbols::default());
+    other.insert_file_symbols(Url::parse("file:///c.kt").unwrap(), FileSymbols::default());
+
+    target.merge(other);
+    assert_eq!(target.key, primary_key);
+    assert_eq!(target.files.len(), 3);
+}

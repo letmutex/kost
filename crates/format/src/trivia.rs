@@ -30,7 +30,7 @@ pub struct SyntaxCursor<'a> {
 #[inline]
 pub fn is_comment(node: &Node<'_>) -> bool {
     matches!(
-        node.kind(),
+        crate::engine::node_kind(*node),
         "comment" | "line_comment" | "multiline_comment"
     )
 }
@@ -70,35 +70,32 @@ pub fn classify_comment<'a>(
 impl<'a> SyntaxCursor<'a> {
     /// Constructs a cursor by analyzing all named and trivia children of a node.
     pub fn from_named_children(parent: Node<'a>, source: &'a str) -> Self {
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(parent.named_child_count());
         let mut pending_leading = Vec::new();
         let mut prev_end = parent.start_byte();
         let mut cursor = parent.walk();
+        let mut iter = parent.children(&mut cursor).peekable();
 
-        let children: Vec<_> = parent.children(&mut cursor).collect();
-
-        let mut i = 0;
-        while i < children.len() {
-            let child = children[i];
+        while let Some(child) = iter.next() {
             if is_comment(&child) {
                 let comment_item = classify_comment(child, source, prev_end);
                 prev_end = child.end_byte();
                 pending_leading.push(comment_item);
-                i += 1;
             } else if child.is_named() {
                 let leading = std::mem::take(&mut pending_leading);
                 prev_end = child.end_byte();
 
                 // Check if immediately following child is a same-line trailing comment
                 let mut same_line_trailing = None;
-                if i + 1 < children.len() && is_comment(&children[i + 1]) {
-                    let next_comment = children[i + 1];
+                if let Some(&next_comment) = iter.peek()
+                    && is_comment(&next_comment)
+                {
                     let gap = &source[child.end_byte()..next_comment.start_byte()];
                     if !gap.contains('\n') {
+                        iter.next();
                         same_line_trailing =
                             Some(classify_comment(next_comment, source, child.end_byte()));
                         prev_end = next_comment.end_byte();
-                        i += 1; // Consume trailing comment
                     }
                 }
 
@@ -107,11 +104,9 @@ impl<'a> SyntaxCursor<'a> {
                     child,
                     same_line_trailing_comment: same_line_trailing,
                 });
-                i += 1;
             } else {
                 // Anonymous syntax token (e.g. '{', '}', ';')
                 prev_end = child.end_byte();
-                i += 1;
             }
         }
 

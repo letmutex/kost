@@ -8,18 +8,21 @@ use tree_sitter::Node;
 
 use crate::doc::extract_doc_comment;
 use crate::parser::{
-    KotlinParser, extract_identifier_text, extract_signature, is_private_declaration,
+    KotlinParser, extract_identifier_text, extract_signature, is_private_declaration, node_kind,
 };
 use crate::position::node_to_range;
 
 fn find_body_node<'a>(node: Node<'a>) -> Node<'a> {
-    if matches!(node.kind(), "lambda_literal" | "statements" | "class_body") {
+    if matches!(
+        node_kind(node),
+        "lambda_literal" | "statements" | "class_body"
+    ) {
         return node;
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         if matches!(
-            child.kind(),
+            node_kind(child),
             "lambda_literal" | "statements" | "class_body" | "annotated_lambda" | "call_suffix"
         ) {
             return find_body_node(child);
@@ -32,7 +35,7 @@ pub fn check_infix_class_or_interface<'a>(
     node: &Node<'a>,
     source: &'a str,
 ) -> Option<(&'a str, SymbolKind, Node<'a>, Node<'a>)> {
-    if node.kind() != "infix_expression" {
+    if node_kind(*node) != "infix_expression" {
         return None;
     }
     let left_text = node
@@ -76,7 +79,7 @@ pub(crate) fn parse_import_header(node: Node, source: &str) -> Option<ImportItem
     let mut is_star = false;
 
     for child in node.children(&mut cursor) {
-        match child.kind() {
+        match node_kind(child) {
             "identifier" => {
                 path = source
                     .get(child.start_byte()..child.end_byte())
@@ -88,7 +91,10 @@ pub(crate) fn parse_import_header(node: Node, source: &str) -> Option<ImportItem
             "import_alias" => {
                 let mut alias_cursor = child.walk();
                 for alias_child in child.children(&mut alias_cursor) {
-                    if matches!(alias_child.kind(), "type_identifier" | "simple_identifier") {
+                    if matches!(
+                        node_kind(alias_child),
+                        "type_identifier" | "simple_identifier"
+                    ) {
                         alias = source
                             .get(alias_child.start_byte()..alias_child.end_byte())
                             .map(|s| s.trim().to_string());
@@ -116,11 +122,11 @@ pub fn parse_file_symbols(parser: &mut KotlinParser, source: &str) -> Option<Fil
 
     let mut cursor = root.walk();
     for child in root.children(&mut cursor) {
-        match child.kind() {
+        match node_kind(child) {
             "package_header" => {
                 let mut package_cursor = child.walk();
                 for package_child in child.children(&mut package_cursor) {
-                    if package_child.kind() == "identifier" {
+                    if node_kind(package_child) == "identifier" {
                         if let Some(text) =
                             source.get(package_child.start_byte()..package_child.end_byte())
                         {
@@ -136,7 +142,7 @@ pub fn parse_file_symbols(parser: &mut KotlinParser, source: &str) -> Option<Fil
             "import_list" => {
                 let mut c = child.walk();
                 for imp in child.children(&mut c) {
-                    if imp.kind() == "import_header"
+                    if node_kind(imp) == "import_header"
                         && let Some(item) = parse_import_header(imp, source)
                     {
                         file_symbols.imports.push(item);
@@ -159,7 +165,7 @@ pub fn parse_file_symbols(parser: &mut KotlinParser, source: &str) -> Option<Fil
 fn handle_infix_declaration(
     child: &Node,
     source: &str,
-    container: &Option<String>,
+    container: Option<&str>,
     container_is_expect: bool,
     file_symbols: &mut FileSymbols,
 ) -> bool {
@@ -173,7 +179,7 @@ fn handle_infix_declaration(
     let mut metadata = DeclarationMetadata::new(
         extract_doc_comment(child, source).map(SmolStr::new),
         sig.map(SmolStr::new),
-        container.as_deref().map(SmolStr::new),
+        container.map(SmolStr::new),
         is_priv,
     );
     metadata.is_expect = is_expect;
@@ -185,60 +191,48 @@ fn handle_infix_declaration(
         metadata,
     ));
     let next_container = container
-        .as_ref()
         .map(|p| common::concat_str!(p, ".", name))
         .unwrap_or_else(|| name.to_string());
     collect_declarations(
         body_node,
         source,
-        Some(next_container),
+        Some(next_container.as_str()),
         is_expect,
         file_symbols,
     );
     true
 }
 
+#[inline]
+fn should_skip_declaration_subtree(kind: &str) -> bool {
+    matches!(
+        kind,
+        "comment"
+            | "import_list"
+            | "package_header"
+            | "line_comment"
+            | "multiline_comment"
+            | "modifiers"
+    )
+}
+
 fn collect_declarations(
     node: Node,
     source: &str,
-    container: Option<String>,
+    container: Option<&str>,
     container_is_expect: bool,
     file_symbols: &mut FileSymbols,
 ) {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if handle_infix_declaration(
-            &child,
-            source,
-            &container,
-            container_is_expect,
-            file_symbols,
-        ) {
+        if handle_infix_declaration(&child, source, container, container_is_expect, file_symbols) {
             continue;
         }
 
-        let Some((name, kind, decl_node)) =
-            map_declaration_item_info(child, source, container.as_deref())
+        let Some((name, kind, decl_node)) = map_declaration_item_info(child, source, container)
         else {
-            let ck = child.kind();
-            if child.child_count() > 0
-                && !matches!(
-                    ck,
-                    "comment"
-                        | "import_list"
-                        | "package_header"
-                        | "line_comment"
-                        | "multiline_comment"
-                        | "modifiers"
-                )
-            {
-                collect_declarations(
-                    child,
-                    source,
-                    container.clone(),
-                    container_is_expect,
-                    file_symbols,
-                );
+            if child.child_count() > 0 && !should_skip_declaration_subtree(node_kind(child)) {
+                collect_declarations(child, source, container, container_is_expect, file_symbols);
             }
             continue;
         };
@@ -248,7 +242,7 @@ fn collect_declarations(
             kind,
             decl_node,
             source,
-            container.clone(),
+            container.map(str::to_string),
             &file_symbols.imports,
             file_symbols.package_name.as_deref(),
         );
@@ -259,17 +253,16 @@ fn collect_declarations(
         super::hierarchy::handle_declaration_extensions(&decl_node, source, name, file_symbols);
 
         if matches!(
-            decl_node.kind(),
+            node_kind(decl_node),
             "class_declaration" | "object_declaration" | "companion_object"
         ) {
             let next_container = container
-                .as_ref()
                 .map(|p| common::concat_str!(p, ".", name))
                 .unwrap_or_else(|| name.to_string());
             collect_declarations(
                 decl_node,
                 source,
-                Some(next_container),
+                Some(next_container.as_str()),
                 item_is_expect,
                 file_symbols,
             );

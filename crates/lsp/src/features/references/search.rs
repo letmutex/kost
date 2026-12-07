@@ -2,7 +2,9 @@ use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use tower_lsp::lsp_types::{Location, Url};
 use tree_sitter::Node;
 
-use super::filter::{find_producer_names, is_file_candidate_with_producers};
+use super::filter::{
+    ContainerFilterContext, is_file_candidate_before_read, is_file_candidate_with_context,
+};
 use super::hierarchy::check_candidate_node;
 use super::target::{ReferenceTarget, is_position_in_range};
 use super::{
@@ -57,38 +59,33 @@ fn find_private_references(
     )
 }
 
-fn resolve_target_producer_names(
-    index: &WorkspaceIndex,
-    target: &ReferenceTarget,
-) -> Vec<smol_str::SmolStr> {
-    let clean_container = target
-        .container_name
-        .as_deref()
-        .map(|container| container.strip_suffix(".Companion").unwrap_or(container));
-    let simple_container = clean_container.map(|clean| clean.rsplit('.').next().unwrap_or(clean));
-    simple_container
-        .map(|simple| find_producer_names(index, simple))
-        .unwrap_or_default()
-}
-
 fn scan_remote_files(
     query: &ReferenceQuery<'_>,
     target: &ReferenceTarget,
     target_pkg: Option<&str>,
     is_top_level: bool,
     other_urls: Vec<&Url>,
-    producer_names: &[smol_str::SmolStr],
+    filter_ctx: &ContainerFilterContext,
 ) -> (Vec<Location>, Vec<OccurrenceTiming>) {
     let candidate_files = other_urls.into_par_iter().filter_map(|candidate_url| {
+        if !is_file_candidate_before_read(
+            query.index,
+            candidate_url,
+            target,
+            target_pkg,
+            is_top_level,
+        ) {
+            return None;
+        }
         let source = query.index.get_file_source(candidate_url)?;
-        if is_file_candidate_with_producers(
+        if is_file_candidate_with_context(
             query.index,
             candidate_url,
             target,
             target_pkg,
             is_top_level,
             &source,
-            producer_names,
+            filter_ctx,
         ) {
             Some((candidate_url, source))
         } else {
@@ -146,7 +143,7 @@ pub fn find_workspace_references(
     }
 
     let (target_pkg, is_top_level) = resolve_target_scope(query.index, target);
-    let producer_names = resolve_target_producer_names(query.index, target);
+    let filter_ctx = ContainerFilterContext::build(query.index, target);
 
     let other_urls: Vec<&Url> = query
         .index
@@ -159,14 +156,14 @@ pub fn find_workspace_references(
         })
         .collect();
 
-    let (mut results, mut slowest) = if is_file_candidate_with_producers(
+    let (mut results, mut slowest) = if is_file_candidate_with_context(
         query.index,
         query.current_url,
         target,
         target_pkg,
         is_top_level,
         query.source,
-        &producer_names,
+        &filter_ctx,
     ) {
         scan_file_for_references(
             query.index,
@@ -187,7 +184,7 @@ pub fn find_workspace_references(
         target_pkg,
         is_top_level,
         other_urls,
-        &producer_names,
+        &filter_ctx,
     );
 
     results.extend(remote_results);
@@ -269,46 +266,45 @@ pub(crate) fn collect_matching_identifiers<'a>(
     source: &'a str,
     candidates: &mut Vec<Node<'a>>,
 ) {
+    let ids = crate::syntax::kind::common_kind_ids();
+    let target_len = target_name.len();
     let mut cursor = root.walk();
-    let mut visited_children = false;
+
     loop {
         let node = cursor.node();
-        let kind = node.kind();
-        if !visited_children {
-            if matches!(
-                kind,
-                "comment" | "line_comment" | "multiline_comment" | "package_header"
-            ) {
-                if cursor.goto_next_sibling() {
-                    continue;
-                } else if cursor.goto_parent() {
-                    visited_children = true;
-                    continue;
-                } else {
-                    break;
+        let kind_id = node.kind_id();
+        let mut skip_children = false;
+
+        if kind_id == ids.line_comment
+            || kind_id == ids.multiline_comment
+            || kind_id == ids.package_header
+        {
+            skip_children = true;
+        } else {
+            let is_leaf_ident = kind_id == ids.simple_identifier
+                || kind_id == ids.type_identifier
+                || kind_id == ids.interpolated_identifier;
+            if is_leaf_ident || kind_id == ids.identifier {
+                let byte_len = node.end_byte().saturating_sub(node.start_byte());
+                if byte_len >= target_len
+                    && extract_identifier_text(&node, source) == Some(target_name)
+                {
+                    candidates.push(node);
                 }
-            }
-            if matches!(
-                kind,
-                "simple_identifier"
-                    | "type_identifier"
-                    | "identifier"
-                    | "operator_identifier"
-                    | "interpolated_identifier"
-            ) && extract_identifier_text(&node, source) == Some(target_name)
-            {
-                candidates.push(node);
-            }
-            if cursor.goto_first_child() {
-                continue;
+                skip_children = is_leaf_ident;
             }
         }
-        if cursor.goto_next_sibling() {
-            visited_children = false;
-        } else if cursor.goto_parent() {
-            visited_children = true;
-        } else {
-            break;
+
+        if !skip_children && cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                return;
+            }
         }
     }
 }
