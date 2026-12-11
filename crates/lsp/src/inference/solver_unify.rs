@@ -49,6 +49,7 @@ impl<'a> ConstraintSystem<'a> {
 
     fn unify_via_generic_supertypes(
         &mut self,
+        n1_clean: &str,
         n1_s: &str,
         a1: &[TypeArg],
         n2: &str,
@@ -58,15 +59,15 @@ impl<'a> ConstraintSystem<'a> {
         if self
             .visited_classes
             .iter()
-            .any(|(a, b)| a.as_str() == n1_s && b.as_str() == n2_s)
+            .any(|(a, b)| a.as_str() == n1_clean && b.as_str() == n2_s)
             || self.visited_classes.len() > crate::inference::MAX_INFERENCE_DEPTH
         {
             return false;
         }
         self.visited_classes
-            .push((SmolStr::new(n1_s), SmolStr::new(n2_s)));
+            .push((SmolStr::new(n1_clean), SmolStr::new(n2_s)));
         let mut matched = false;
-        for super_ty in super::supertypes::get_generic_supertypes(self.index, n1_s) {
+        for super_ty in super::supertypes::get_generic_supertypes(self.index, n1_clean) {
             let inst = self.instantiate_super_args(n1_s, a1, &super_ty);
             if let KotlinType::Class {
                 name: ref sn,
@@ -98,38 +99,45 @@ impl<'a> ConstraintSystem<'a> {
             n2_clean.rsplit('.').next().unwrap_or(n2_clean),
         );
         if n1_clean == n2_clean || n1_s == n2_s {
-            if a1.len() != a2.len() {
-                return a2.is_empty();
+            if a1.len() == a2.len() {
+                let is_cov = super::types::standard::StandardInterface::from_name(n2_s)
+                    .is_some_and(|iface| iface.is_collection());
+                return a1
+                    .iter()
+                    .zip(a2.iter())
+                    .enumerate()
+                    .all(|(idx, (arg1, arg2))| {
+                        let v = if is_cov
+                            || arg2.variance == Variance::Out
+                            || self.is_decl_site_out(n2_s, idx)
+                        {
+                            Variance::Out
+                        } else {
+                            arg2.variance
+                        };
+                        match v {
+                            Variance::Invariant => {
+                                self.add_subtype_constraint(&arg1.type_ref, &arg2.type_ref)
+                                    && self.add_subtype_constraint(&arg2.type_ref, &arg1.type_ref)
+                            }
+                            Variance::Out => {
+                                self.add_subtype_constraint(&arg1.type_ref, &arg2.type_ref)
+                            }
+                            Variance::In => {
+                                self.add_subtype_constraint(&arg2.type_ref, &arg1.type_ref)
+                            }
+                            Variance::Star => true,
+                        }
+                    });
             }
-            let is_cov = super::types::standard::StandardInterface::from_name(n2_s)
-                .is_some_and(|iface| iface.is_collection());
-            return a1
-                .iter()
-                .zip(a2.iter())
-                .enumerate()
-                .all(|(idx, (arg1, arg2))| {
-                    let v = if is_cov
-                        || arg2.variance == Variance::Out
-                        || self.is_decl_site_out(n2_s, idx)
-                    {
-                        Variance::Out
-                    } else {
-                        arg2.variance
-                    };
-                    match v {
-                        Variance::Invariant => {
-                            self.add_subtype_constraint(&arg1.type_ref, &arg2.type_ref)
-                                && self.add_subtype_constraint(&arg2.type_ref, &arg1.type_ref)
-                        }
-                        Variance::Out => {
-                            self.add_subtype_constraint(&arg1.type_ref, &arg2.type_ref)
-                        }
-                        Variance::In => self.add_subtype_constraint(&arg2.type_ref, &arg1.type_ref),
-                        Variance::Star => true,
-                    }
-                });
+            if a2.is_empty() {
+                return true;
+            }
+            if n1_clean == n2_clean {
+                return false;
+            }
         }
-        if self.unify_via_generic_supertypes(n1_s, a1, n2, n2_s, a2) {
+        if self.unify_via_generic_supertypes(n1_clean, n1_s, a1, n2, n2_s, a2) {
             return true;
         }
         is_class_subtype(self.index, n1_clean, n2_clean) && a2.is_empty()

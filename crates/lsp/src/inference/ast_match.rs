@@ -34,6 +34,12 @@ fn match_in_receiver_chain<'a>(
                 let Some(base) = current.child(0) else { break };
                 current = base;
             }
+            "indexing_expression" => {
+                let Some(base) = current.named_child(0) else {
+                    break;
+                };
+                current = base;
+            }
             _ => break,
         }
     }
@@ -63,6 +69,8 @@ fn find_matching_in_ancestors<'a>(
                 | "value_argument"
                 | "call_expression"
                 | "navigation_expression"
+                | "indexing_expression"
+                | "indexing_suffix"
                 | "infix_expression"
                 | "binary_expression"
                 | "property_declaration"
@@ -197,6 +205,7 @@ pub fn is_ast_evaluable_kind(kind: &str) -> bool {
             | "is_expression"
             | "as_expression"
             | "navigation_expression"
+            | "indexing_expression"
             | "callable_reference"
             | "call_expression"
             | "lambda_literal"

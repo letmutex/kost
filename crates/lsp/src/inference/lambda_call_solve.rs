@@ -45,6 +45,10 @@ pub fn extract_explicit_type_args_from_call(
         }
         if raw_args.is_empty()
             && let Some(callee_node) = view.callee_node
+            && matches!(
+                callee_node.kind(),
+                "simple_identifier" | "navigation_expression"
+            )
             && let Ok(callee_text) = callee_node.utf8_text(source.as_bytes())
         {
             let call_info = super::call_parser::parse_call_expression(callee_text.trim());

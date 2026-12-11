@@ -3,17 +3,19 @@ use tower_lsp::lsp_types::{SymbolKind, Url};
 use super::call::solve_call_decl_return_type_traced;
 use super::call_parser::CallInfo;
 use super::context::InferenceContext;
+use super::member::MemberLookupMode;
 use super::member_ranking::{record_ranked_candidates, sort_by_overload_score};
 use super::qualification::qualify_type;
 use super::types::KotlinType;
 use crate::indexer::WorkspaceIndex;
 use crate::syntax::signature::extract_return_type_from_signature;
 
-pub fn resolve_extension_members(
+pub(crate) fn resolve_extension_members(
     mut ctx: InferenceContext<'_, '_, '_>,
     container_type: &str,
     call_info: &CallInfo,
     inferred_arg_types: &[Option<KotlinType>],
+    mode: MemberLookupMode,
 ) -> Option<KotlinType> {
     let decls = match ctx.index.name_to_decls.get(call_info.callee) {
         Some(d) => d,
@@ -33,22 +35,24 @@ pub fn resolve_extension_members(
     let mut matching: Vec<_> = decls
         .iter()
         .filter(|(u, d)| {
-            super::lambda_call_extension::is_extension_container_plausible(
-                ctx.index,
-                &actual_rec,
-                &rec_supertypes,
-                d.as_ref(),
-            ) && d.signature.as_deref().is_some_and(|sig| {
-                is_valid_extension_receiver(
+            mode.matches_kind(d.kind)
+                && super::lambda_call_extension::is_extension_container_plausible(
                     ctx.index,
-                    ctx.current_url,
-                    container_type,
-                    u.as_ref(),
+                    &actual_rec,
+                    &rec_supertypes,
                     d.as_ref(),
-                    sig,
-                    ctx.tracer,
                 )
-            })
+                && d.signature.as_deref().is_some_and(|sig| {
+                    is_valid_extension_receiver(
+                        ctx.index,
+                        ctx.current_url,
+                        container_type,
+                        u.as_ref(),
+                        d.as_ref(),
+                        sig,
+                        ctx.tracer,
+                    )
+                })
         })
         .map(|(u, d)| (u.as_ref(), d.as_ref()))
         .collect();

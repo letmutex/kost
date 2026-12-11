@@ -1,4 +1,4 @@
-use tower_lsp::lsp_types::{Position, Url};
+use tower_lsp::lsp_types::{Position, SymbolKind, Url};
 
 use super::call_parser::{CallInfo, parse_call_expression};
 use super::context::InferenceContext;
@@ -38,11 +38,43 @@ pub fn resolve_member_type_depth(
     resolve_member_type_depth_traced(ctx, container_type, member_expr)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemberLookupMode {
+    Any,
+    ValueMember,
+    CallableOnly,
+}
+
+impl MemberLookupMode {
+    #[inline]
+    pub(crate) fn matches_kind(self, kind: SymbolKind) -> bool {
+        match self {
+            Self::Any | Self::ValueMember => true,
+            Self::CallableOnly => matches!(
+                kind,
+                SymbolKind::FUNCTION
+                    | SymbolKind::METHOD
+                    | SymbolKind::CONSTRUCTOR
+                    | SymbolKind::CLASS
+            ),
+        }
+    }
+}
+
 /// Resolve member type for a KotlinType container with depth guard and tracing
 pub fn resolve_member_type_kt_depth_traced(
+    ctx: InferenceContext<'_, '_, '_>,
+    container_type: &KotlinType,
+    member_expr: &str,
+) -> Option<KotlinType> {
+    resolve_member_type_kt_with_mode(ctx, container_type, member_expr, MemberLookupMode::Any)
+}
+
+pub(crate) fn resolve_member_type_kt_with_mode(
     mut ctx: InferenceContext<'_, '_, '_>,
     container_type: &KotlinType,
     member_expr: &str,
+    mode: MemberLookupMode,
 ) -> Option<KotlinType> {
     let clean = member_expr.trim();
     if super::lambda_call::is_call_with_lambda(clean) {
@@ -75,43 +107,85 @@ pub fn resolve_member_type_kt_depth_traced(
         ctx.depth,
     );
 
-    resolve_member_call_info_depth_traced(
+    resolve_member_call_info_with_mode(
         ctx,
         container_type,
         clean,
         &call_info,
         &inferred_arg_types,
+        mode,
+        false,
     )
 }
 
 /// Resolve member type for a pre-parsed CallInfo and pre-inferred argument types
 pub fn resolve_member_call_info_depth_traced(
-    mut ctx: InferenceContext<'_, '_, '_>,
+    ctx: InferenceContext<'_, '_, '_>,
     container_type: &KotlinType,
     member_expr: &str,
     call_info: &CallInfo,
     inferred_arg_types: &[Option<KotlinType>],
 ) -> Option<KotlinType> {
+    resolve_member_call_info_with_mode(
+        ctx,
+        container_type,
+        member_expr,
+        call_info,
+        inferred_arg_types,
+        MemberLookupMode::Any,
+        false,
+    )
+}
+
+pub(crate) fn resolve_member_call_info_with_mode(
+    mut ctx: InferenceContext<'_, '_, '_>,
+    container_type: &KotlinType,
+    member_expr: &str,
+    call_info: &CallInfo,
+    inferred_arg_types: &[Option<KotlinType>],
+    mode: MemberLookupMode,
+    extensions_only: bool,
+) -> Option<KotlinType> {
+    if !extensions_only
+        && mode == MemberLookupMode::CallableOnly
+        && call_info.callee == "invoke"
+        && let KotlinType::Function { return_type, .. } = container_type
+    {
+        return Some((**return_type).clone());
+    }
+
     let container_str = container_type.to_string();
     let target = common::concat_str!(member_expr, " on ", container_str);
     ctx.tracer.enter_scope("MemberCall", &target);
 
     record_evaluated_arguments(ctx.tracer, call_info, inferred_arg_types);
 
-    let res = resolve_container_members(
-        ctx.reborrow(),
-        &container_str,
-        call_info,
-        inferred_arg_types,
-    )
-    .or_else(|| {
+    let res = if extensions_only {
         resolve_extension_members(
             ctx.reborrow(),
             &container_str,
             call_info,
             inferred_arg_types,
+            mode,
         )
-    });
+    } else {
+        resolve_container_members(
+            ctx.reborrow(),
+            &container_str,
+            call_info,
+            inferred_arg_types,
+            mode,
+        )
+        .or_else(|| {
+            resolve_extension_members(
+                ctx.reborrow(),
+                &container_str,
+                call_info,
+                inferred_arg_types,
+                mode,
+            )
+        })
+    };
 
     if let Some(ref kt) = res {
         ctx.tracer.exit_scope(Some(&kt.to_string()));

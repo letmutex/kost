@@ -3,9 +3,10 @@ use tower_lsp::lsp_types::{SymbolKind, Url};
 use super::call::solve_call_decl_return_type_traced;
 use super::call_parser::CallInfo;
 use super::context::InferenceContext;
+use super::member::MemberLookupMode;
 use super::member_ranking::{
-    collect_candidate_containers, format_selected_member, record_ranked_candidates,
-    sort_by_overload_score,
+    collect_candidate_containers_with_origin, format_selected_member, matches_container_origin,
+    record_ranked_candidates, sort_by_overload_score,
 };
 use super::qualification::qualify_type;
 use super::trace::Tracer;
@@ -13,20 +14,32 @@ use super::types::KotlinType;
 use crate::indexer::WorkspaceIndex;
 use crate::syntax::signature::extract_return_type_from_signature;
 
-pub fn resolve_container_members(
+pub(crate) fn resolve_container_members(
     mut ctx: InferenceContext<'_, '_, '_>,
     container_type: &str,
     call_info: &CallInfo,
     inferred_arg_types: &[Option<KotlinType>],
+    mode: MemberLookupMode,
 ) -> Option<KotlinType> {
     let member_name = call_info.callee;
-    let all_containers = collect_candidate_containers(container_type, ctx.index);
+    let all_containers = collect_candidate_containers_with_origin(container_type, ctx.index);
 
-    for c in &all_containers {
-        if let Some(decls) = ctx.index.container_to_decls.get(c.as_str()) {
+    for candidate in &all_containers {
+        let c = candidate.lookup_key.as_str();
+        if let Some(decls) = ctx.index.container_to_decls.get(c) {
             let mut matching: Vec<_> = decls
                 .iter()
-                .filter(|(_, d)| d.name == member_name)
+                .filter(|(u, d)| {
+                    d.name == member_name
+                        && mode.matches_kind(d.kind)
+                        && matches_container_origin(
+                            ctx.index,
+                            ctx.current_url,
+                            candidate,
+                            u.as_ref(),
+                            d.as_ref(),
+                        )
+                })
                 .map(|(u, d)| (u.as_ref(), d.as_ref()))
                 .collect();
             if matching.is_empty() {
@@ -60,6 +73,7 @@ pub fn resolve_container_members(
                     decl,
                     call_info,
                     inferred_arg_types,
+                    mode,
                 ) {
                     return Some(inferred);
                 }
@@ -214,6 +228,7 @@ fn is_decl_applicable(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_single_container_decl(
     mut ctx: InferenceContext<'_, '_, '_>,
     container_str: &str,
@@ -222,6 +237,7 @@ fn resolve_single_container_decl(
     decl: &crate::indexer::DeclarationItem,
     call_info: &CallInfo,
     inferred_arg_types: &[Option<KotlinType>],
+    mode: MemberLookupMode,
 ) -> Option<KotlinType> {
     if !is_decl_applicable(ctx.index, ctx.current_url, container_type, url, decl) {
         return None;
@@ -271,10 +287,12 @@ fn resolve_single_container_decl(
         url,
         decl,
         &origin,
+        mode,
         ctx.tracer,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_container_symbol_decl(
     index: &WorkspaceIndex,
     current_url: &Url,
@@ -282,9 +300,13 @@ fn resolve_container_symbol_decl(
     url: &Url,
     decl: &crate::indexer::DeclarationItem,
     origin: &str,
+    mode: MemberLookupMode,
     tracer: &mut Tracer,
 ) -> Option<KotlinType> {
-    if matches!(decl.kind, SymbolKind::CLASS | SymbolKind::OBJECT) {
+    if matches!(
+        decl.kind,
+        SymbolKind::CLASS | SymbolKind::INTERFACE | SymbolKind::ENUM | SymbolKind::OBJECT
+    ) {
         if !super::constructor::is_nested_declaration_visible_via_container(
             index,
             current_url,
@@ -294,10 +316,21 @@ fn resolve_container_symbol_decl(
             return None;
         }
         let full = common::concat_str!(container_str, ".", decl.name);
+        let parsed = super::types::parse_type_signature(&full)?;
+        let resolved = if mode == MemberLookupMode::ValueMember && decl.kind != SymbolKind::OBJECT {
+            super::symbol_receiver::resolve_companion_object_type(index, current_url, &parsed)
+                .unwrap_or(parsed)
+        } else {
+            parsed
+        };
         tracer.record_step(|| {
-            format_selected_member(decl, &common::concat_str!("-> `", &full, "`"), origin)
+            format_selected_member(
+                decl,
+                &common::concat_str!("-> `", resolved.to_string(), "`"),
+                origin,
+            )
         });
-        return super::types::parse_type_signature(&full);
+        return Some(resolved);
     }
     if decl.kind == SymbolKind::ENUM_MEMBER {
         tracer.record_step(|| {

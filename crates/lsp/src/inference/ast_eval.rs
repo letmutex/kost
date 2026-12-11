@@ -180,6 +180,18 @@ pub fn infer_expression_node(ctx: &mut AstEvalContext, node: Node) -> Option<Kot
         _ => infer_literal(ctx, node).or_else(|| {
             let text = ctx.node_text(node)?;
             super::qualification::match_qualified_class(ctx.index, text, ctx.tracer)
+                .map(|matched| {
+                    if !is_navigation_qualifier(node) {
+                        super::symbol_receiver::resolve_companion_object_type(
+                            ctx.index,
+                            ctx.current_url,
+                            &matched,
+                        )
+                        .unwrap_or(matched)
+                    } else {
+                        matched
+                    }
+                })
                 .or_else(|| super::expression::resolve_single_receiver(ctx.ctx.sub(), text))
         }),
     }
@@ -259,6 +271,15 @@ fn infer_lambda_ast_node(ctx: &mut AstEvalContext, node: Node) -> Option<KotlinT
     })
 }
 
+pub(crate) fn is_navigation_qualifier(node: Node) -> bool {
+    node.parent().is_some_and(|parent| {
+        parent.kind() == "navigation_expression"
+            && parent
+                .named_child(0)
+                .is_some_and(|lhs| lhs.id() == node.id())
+    })
+}
+
 fn infer_identifier(ctx: &mut AstEvalContext, node: Node) -> Option<KotlinType> {
     let name = ctx.node_text(node)?;
     if let Some((_, ty)) = ctx.local_bindings.iter().rev().find(|(k, _)| k == name) {
@@ -292,7 +313,11 @@ fn infer_identifier(ctx: &mut AstEvalContext, node: Node) -> Option<KotlinType> 
             return Some(member_ty);
         }
     }
-    super::symbol_receiver::resolve_named_symbol_receiver(ctx.reborrow(), name)
+    super::symbol_receiver::resolve_named_symbol_receiver_with_companion(
+        ctx.reborrow(),
+        name,
+        !is_navigation_qualifier(node),
+    )
 }
 
 fn infer_parenthesized(ctx: &mut AstEvalContext, node: Node) -> Option<KotlinType> {

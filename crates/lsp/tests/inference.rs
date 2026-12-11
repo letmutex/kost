@@ -31,6 +31,7 @@ mod inference {
     mod model;
     mod nested_return_lambda;
     mod nothing_type;
+    mod operator;
     mod overload;
     mod overload_advanced;
     mod overload_candidate;

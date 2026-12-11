@@ -12,13 +12,26 @@ use crate::indexer::WorkspaceIndex;
 impl<'a> LambdaSolveCtx<'a> {
     pub(crate) fn find_in_containers(
         &self,
-        containers: &[String],
+        containers: &[super::member_origin::CandidateContainer],
         method_name: &str,
     ) -> Option<KotlinType> {
-        for container_name in containers {
-            if let Some(decls) = self.index.container_to_decls.get(container_name.as_str()) {
+        for candidate_container in containers {
+            if let Some(decls) = self
+                .index
+                .container_to_decls
+                .get(candidate_container.lookup_key.as_str())
+            {
                 let mut candidates = Vec::new();
-                for (decl_url, decl) in decls.iter().filter(|(_, d)| d.name == method_name) {
+                for (decl_url, decl) in decls.iter().filter(|(url, decl)| {
+                    decl.name == method_name
+                        && super::member_origin::matches_container_origin(
+                            self.index,
+                            self.current_url,
+                            candidate_container,
+                            url.as_ref(),
+                            decl.as_ref(),
+                        )
+                }) {
                     let is_ext = super::signature::SignatureInfo::from_decl(decl)
                         .is_some_and(|info| info.receiver.is_some());
                     let is_visible = if is_ext {
@@ -48,6 +61,7 @@ impl<'a> LambdaSolveCtx<'a> {
         name: &str,
         require_function: bool,
         supertypes: &[String],
+        extensions_only: bool,
     ) -> Option<KotlinType> {
         if let Some(decls) = self.index.name_to_decls.get(name) {
             let mut candidates = Vec::new();
@@ -57,6 +71,11 @@ impl<'a> LambdaSolveCtx<'a> {
                     SymbolKind::FUNCTION | SymbolKind::METHOD | SymbolKind::CONSTRUCTOR
                 ) && (!require_function
                     || (decl.kind == SymbolKind::FUNCTION && decl.container_name.is_none()))
+                    && (!extensions_only
+                        || decl.signature.as_deref().is_some_and(|sig| {
+                            crate::syntax::signature::extract_receiver_type_from_signature(sig)
+                                .is_some()
+                        }))
                     && self.receiver_type.is_none_or(|rec| {
                         super::lambda_call_extension::is_extension_container_plausible(
                             self.index, rec, supertypes, decl,
@@ -76,6 +95,9 @@ impl<'a> LambdaSolveCtx<'a> {
                 return Some(k_ty);
             }
         }
+        if extensions_only {
+            return None;
+        }
         let builtin_sig = get_builtin_scope_function(name)?;
         self.solve_for_signature(self.current_url, builtin_sig)
     }
@@ -85,21 +107,25 @@ pub(crate) fn resolve_member_lambda_type(
     ctx: &LambdaSolveCtx,
     receiver_type: &KotlinType,
     method_name: &str,
+    extensions_only: bool,
 ) -> Option<KotlinType> {
     let clean_container = receiver_type.base_name();
     let supertypes = ctx.index.get_all_supertypes(clean_container);
+    if extensions_only {
+        return ctx.find_in_declarations_or_builtin(method_name, false, &supertypes, true);
+    }
     let all_containers =
-        super::member_ranking::collect_candidate_containers(clean_container, ctx.index);
+        super::member_ranking::collect_candidate_containers_with_origin(clean_container, ctx.index);
 
     ctx.find_in_containers(&all_containers, method_name)
-        .or_else(|| ctx.find_in_declarations_or_builtin(method_name, false, &supertypes))
+        .or_else(|| ctx.find_in_declarations_or_builtin(method_name, false, &supertypes, false))
 }
 
 pub(crate) fn resolve_toplevel_lambda_type(
     ctx: &LambdaSolveCtx,
     callee_name: &str,
 ) -> Option<KotlinType> {
-    if let Some(res) = ctx.find_in_declarations_or_builtin(callee_name, true, &[]) {
+    if let Some(res) = ctx.find_in_declarations_or_builtin(callee_name, true, &[], false) {
         return Some(res);
     }
     for implicit_rec in super::scope_stack::collect_implicit_receivers(
@@ -111,7 +137,9 @@ pub(crate) fn resolve_toplevel_lambda_type(
         ctx.depth,
     ) {
         let member_ctx = ctx.with_receiver(&implicit_rec);
-        if let Some(res) = resolve_member_lambda_type(&member_ctx, &implicit_rec, callee_name) {
+        if let Some(res) =
+            resolve_member_lambda_type(&member_ctx, &implicit_rec, callee_name, false)
+        {
             return Some(res);
         }
     }
@@ -127,6 +155,29 @@ pub fn resolve_lambda_signature_for_receiver(
     arg_idx: usize,
     is_trailing: bool,
 ) -> Option<KotlinType> {
+    resolve_lambda_signature_for_receiver_with_mode(
+        ctx,
+        receiver_type,
+        callee,
+        explicit_type_args,
+        value_args,
+        arg_idx,
+        is_trailing,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_lambda_signature_for_receiver_with_mode(
+    ctx: InferenceContext<'_, '_, '_>,
+    receiver_type: Option<&KotlinType>,
+    callee: &str,
+    explicit_type_args: &[KotlinType],
+    value_args: &[&str],
+    arg_idx: usize,
+    is_trailing: bool,
+    extensions_only: bool,
+) -> Option<KotlinType> {
     let solve_ctx = LambdaSolveCtx::new(
         ctx.index,
         ctx.current_url,
@@ -141,7 +192,7 @@ pub fn resolve_lambda_signature_for_receiver(
         ctx.depth,
     );
     if let Some(rec) = receiver_type {
-        resolve_member_lambda_type(&solve_ctx, rec, callee)
+        resolve_member_lambda_type(&solve_ctx, rec, callee, extensions_only)
     } else {
         resolve_toplevel_lambda_type(&solve_ctx, callee)
     }
@@ -162,11 +213,8 @@ fn dispatch_enclosing_lambda_callee<'a>(
             ctx.depth,
             callee_node,
         )?;
-        let member_ctx = LambdaSolveCtx {
-            receiver_type: Some(&rec_ty),
-            ..ctx
-        };
-        resolve_member_lambda_type(&member_ctx, &rec_ty, method_name)
+        let member_ctx = ctx.with_receiver(&rec_ty);
+        resolve_member_lambda_type(&member_ctx, &rec_ty, method_name, false)
             .map(|kty| (kty, Some(SmolStr::new(method_name))))
     } else if let Some((rec_expr, method_name)) = callee_clean.rsplit_once('.') {
         let rec_ty = infer_receiver_type_depth(
@@ -178,11 +226,8 @@ fn dispatch_enclosing_lambda_callee<'a>(
             ctx.root,
             ctx.depth + 1,
         )?;
-        let member_ctx = LambdaSolveCtx {
-            receiver_type: Some(&rec_ty),
-            ..ctx
-        };
-        resolve_member_lambda_type(&member_ctx, &rec_ty, method_name)
+        let member_ctx = ctx.with_receiver(&rec_ty);
+        resolve_member_lambda_type(&member_ctx, &rec_ty, method_name, false)
             .map(|kty| (kty, Some(SmolStr::new(method_name))))
     } else {
         resolve_toplevel_lambda_type(&ctx, callee_clean)
