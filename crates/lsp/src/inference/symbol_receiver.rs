@@ -7,9 +7,65 @@ use super::types::KotlinType;
 use super::variable::resolve_local_receiver_kt_traced;
 use crate::indexer::{DeclarationItem, WorkspaceIndex};
 
+pub(crate) fn resolve_companion_object_type(
+    index: &WorkspaceIndex,
+    current_url: &Url,
+    ty: &KotlinType,
+) -> Option<KotlinType> {
+    let KotlinType::Class { name, args } = ty else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let bare = name.as_str();
+    let short = bare.rsplit('.').next().unwrap_or(bare);
+    let candidate = super::member_origin::CandidateContainer {
+        lookup_key: bare.to_string(),
+        expected_qualified: super::member_origin::is_package_qualified_name(bare)
+            .then(|| bare.to_string()),
+        is_direct_receiver: true,
+    };
+    for key in [bare, short] {
+        let Some(decls) = index.container_to_decls.get(key) else {
+            continue;
+        };
+        for (decl_url, decl) in decls {
+            if super::member_origin::is_companion_object_decl(decl)
+                && (!decl.is_private || decl_url.as_ref() == current_url)
+                && super::member_origin::matches_container_origin(
+                    index,
+                    current_url,
+                    &candidate,
+                    decl_url.as_ref(),
+                    decl.as_ref(),
+                )
+            {
+                return Some(KotlinType::simple_class(common::concat_smol_str!(
+                    bare,
+                    ".",
+                    decl.name.as_str()
+                )));
+            }
+        }
+        if key == bare && bare == short {
+            break;
+        }
+    }
+    None
+}
+
 pub fn resolve_named_symbol_receiver(
     ctx: InferenceContext<'_, '_, '_>,
     clean: &str,
+) -> Option<KotlinType> {
+    resolve_named_symbol_receiver_with_companion(ctx, clean, false)
+}
+
+pub(crate) fn resolve_named_symbol_receiver_with_companion(
+    ctx: InferenceContext<'_, '_, '_>,
+    clean: &str,
+    promote_companion: bool,
 ) -> Option<KotlinType> {
     if let Some(local_type) = resolve_local_receiver_kt_traced(
         ctx.index,
@@ -50,7 +106,13 @@ pub fn resolve_named_symbol_receiver(
                 "`"
             )
         });
-        return super::types::parse_type_signature(&type_name);
+        let parsed = super::types::parse_type_signature(&type_name)?;
+        if promote_companion
+            && let Some(comp) = resolve_companion_object_type(ctx.index, ctx.current_url, &parsed)
+        {
+            return Some(comp);
+        }
+        return Some(parsed);
     }
 
     resolve_from_declarations(ctx.index, clean, is_visible, ctx.tracer)

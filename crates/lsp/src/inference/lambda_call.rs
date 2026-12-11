@@ -1,5 +1,7 @@
 use tower_lsp::lsp_types::{SymbolKind, Url};
 
+use tree_sitter::Node;
+
 use super::context::InferenceContext;
 pub use super::lambda_call_candidate::{
     solve_decl_higher_order_call, solve_sig_info_higher_order_call,
@@ -27,9 +29,19 @@ pub fn is_call_with_lambda(expr: &str) -> bool {
     clean.ends_with('}') && clean.contains('{')
 }
 
+pub(crate) struct HigherOrderCallTarget<'a> {
+    pub call_node: Node<'a>,
+    pub lambda_node: Node<'a>,
+    pub arg_idx: usize,
+    pub callee: &'a str,
+    pub call_source: &'a str,
+    pub call_root: Node<'a>,
+    pub extensions_only: bool,
+}
+
 /// Resolve return type of a higher-order function call with a lambda
 pub fn resolve_higher_order_call(
-    mut ctx: InferenceContext<'_, '_, '_>,
+    ctx: InferenceContext<'_, '_, '_>,
     receiver_type: Option<&KotlinType>,
     call_expr: &str,
 ) -> Option<KotlinType> {
@@ -44,25 +56,56 @@ pub fn resolve_higher_order_call(
         Some((call_node, lambda_node, arg_idx))
     })?;
     let callee = extract_callee_from_ast(call_node, call_expr)?;
-    let explicit_type_args =
-        extract_explicit_type_args_from_call(call_node, call_expr, ctx.index, ctx.current_url);
-    let value_args = super::lambda_ast::extract_call_argument_expressions(call_node, call_expr);
-    let is_trailing = crate::syntax::ast_call_view::AstCallView::from_node(call_node)
+    resolve_higher_order_call_node(
+        ctx,
+        receiver_type,
+        &HigherOrderCallTarget {
+            call_node,
+            lambda_node,
+            arg_idx,
+            callee,
+            call_source: call_expr,
+            call_root,
+            extensions_only: false,
+        },
+    )
+}
+
+pub(crate) fn resolve_higher_order_call_node(
+    mut ctx: InferenceContext<'_, '_, '_>,
+    receiver_type: Option<&KotlinType>,
+    target: &HigherOrderCallTarget<'_>,
+) -> Option<KotlinType> {
+    if ctx.depth > super::MAX_INFERENCE_DEPTH {
+        return None;
+    }
+    let explicit_type_args = extract_explicit_type_args_from_call(
+        target.call_node,
+        target.call_source,
+        ctx.index,
+        ctx.current_url,
+    );
+    let value_args =
+        super::lambda_ast::extract_call_argument_expressions(target.call_node, target.call_source);
+    let is_trailing = crate::syntax::ast_call_view::AstCallView::from_node(target.call_node)
         .and_then(|view| view.trailing_lambda)
         .is_some_and(|tl| {
-            tl.start_byte() <= lambda_node.start_byte() && lambda_node.end_byte() <= tl.end_byte()
+            tl.start_byte() <= target.lambda_node.start_byte()
+                && target.lambda_node.end_byte() <= tl.end_byte()
         })
-        || arg_idx >= value_args.len();
+        || target.arg_idx >= value_args.len();
 
-    let expected_fn = super::scope_lambda::resolve_lambda_signature_for_receiver(
-        ctx.reborrow(),
-        receiver_type,
-        callee,
-        &explicit_type_args,
-        &value_args,
-        arg_idx,
-        is_trailing,
-    );
+    let expected_fn =
+        super::scope_enclosing_lambda::resolve_lambda_signature_for_receiver_with_mode(
+            ctx.reborrow(),
+            receiver_type,
+            target.callee,
+            &explicit_type_args,
+            &value_args,
+            target.arg_idx,
+            is_trailing,
+            target.extensions_only,
+        );
 
     let lambda_ret = if let Some(KotlinType::Function {
         receiver: fn_rec,
@@ -71,61 +114,58 @@ pub fn resolve_higher_order_call(
     }) = expected_fn.as_ref()
         && return_type.is_unit()
     {
-        infer_builder_lambda_receiver(ctx.reborrow(), lambda_node, call_expr, fn_rec.as_deref())
-            .or(Some(KotlinType::UNIT))
+        infer_builder_lambda_receiver(
+            ctx.reborrow(),
+            target.lambda_node,
+            target.call_source,
+            fn_rec.as_deref(),
+        )
+        .or(Some(KotlinType::UNIT))
     } else {
         infer_call_lambda_return_type(
             ctx.reborrow(),
-            lambda_node,
-            call_expr,
-            call_root,
+            target.lambda_node,
+            target.call_source,
+            target.call_root,
             expected_fn.as_ref(),
         )
     };
 
-    dispatch_higher_order_call(
-        &ctx,
-        receiver_type,
-        callee,
-        &explicit_type_args,
-        lambda_ret.as_ref(),
-        arg_idx,
+    let dispatch = HigherOrderDispatch {
+        callee: target.callee,
+        explicit_type_args: &explicit_type_args,
+        lambda_ret: lambda_ret.as_ref(),
+        arg_idx: target.arg_idx,
         is_trailing,
-    )
+        extensions_only: target.extensions_only,
+    };
+    dispatch_higher_order_call(&ctx, receiver_type, &dispatch)
+}
+
+struct HigherOrderDispatch<'a> {
+    callee: &'a str,
+    explicit_type_args: &'a [KotlinType],
+    lambda_ret: Option<&'a KotlinType>,
+    arg_idx: usize,
+    is_trailing: bool,
+    extensions_only: bool,
 }
 
 fn dispatch_higher_order_call(
     ctx: &InferenceContext<'_, '_, '_>,
     receiver_type: Option<&KotlinType>,
-    callee: &str,
-    explicit_type_args: &[KotlinType],
-    lambda_ret: Option<&KotlinType>,
-    arg_idx: usize,
-    is_trailing: bool,
+    dispatch: &HigherOrderDispatch<'_>,
 ) -> Option<KotlinType> {
     if let Some(rec) = receiver_type {
-        return resolve_member_higher_order(
-            ctx.index,
-            ctx.current_url,
-            rec,
-            callee,
-            explicit_type_args,
-            lambda_ret,
-            arg_idx,
-            is_trailing,
-        );
+        return resolve_member_higher_order(ctx.index, ctx.current_url, rec, dispatch);
     }
-    if let Some(res) = resolve_toplevel_higher_order(
-        ctx.index,
-        ctx.current_url,
-        callee,
-        explicit_type_args,
-        lambda_ret,
-        arg_idx,
-        is_trailing,
-    ) {
+    if let Some(res) = resolve_toplevel_higher_order(ctx.index, ctx.current_url, dispatch) {
         return Some(res);
     }
+    let implicit_dispatch = HigherOrderDispatch {
+        extensions_only: false,
+        ..*dispatch
+    };
     for implicit_rec in super::scope_stack::collect_implicit_receivers(
         ctx.index,
         ctx.current_url,
@@ -138,11 +178,7 @@ fn dispatch_higher_order_call(
             ctx.index,
             ctx.current_url,
             &implicit_rec,
-            callee,
-            explicit_type_args,
-            lambda_ret,
-            arg_idx,
-            is_trailing,
+            &implicit_dispatch,
         ) {
             return Some(res);
         }
@@ -150,51 +186,74 @@ fn dispatch_higher_order_call(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
+fn resolve_container_higher_order(
+    index: &WorkspaceIndex,
+    current_url: &Url,
+    receiver_type: &KotlinType,
+    dispatch: &HigherOrderDispatch<'_>,
+) -> Option<KotlinType> {
+    let clean_container = receiver_type.base_name();
+    let candidate_containers =
+        super::member_ranking::collect_candidate_containers_with_origin(clean_container, index);
+
+    for candidate_container in &candidate_containers {
+        let Some(decls) = index
+            .container_to_decls
+            .get(candidate_container.lookup_key.as_str())
+        else {
+            continue;
+        };
+        for (url, decl) in decls.iter().filter(|(u, d)| {
+            d.name == dispatch.callee
+                && super::member_ranking::matches_container_origin(
+                    index,
+                    current_url,
+                    candidate_container,
+                    u.as_ref(),
+                    d.as_ref(),
+                )
+        }) {
+            if !is_callable_function_decl(decl) || (decl.is_private && url.as_ref() != current_url)
+            {
+                continue;
+            }
+            let candidate = TypedCandidate::new(decl);
+            if candidate.sig_info.receiver.is_some() {
+                continue;
+            }
+            if let Some(res) = solve_decl_higher_order_call(
+                index,
+                decl,
+                url.as_ref(),
+                &candidate.sig_info,
+                Some(receiver_type),
+                dispatch.explicit_type_args,
+                dispatch.lambda_ret,
+                dispatch.arg_idx,
+                dispatch.is_trailing,
+            ) {
+                return Some(res);
+            }
+        }
+    }
+    None
+}
+
 fn resolve_member_higher_order(
     index: &WorkspaceIndex,
     current_url: &Url,
     receiver_type: &KotlinType,
-    callee: &str,
-    explicit_type_args: &[KotlinType],
-    lambda_ret: Option<&KotlinType>,
-    arg_idx: usize,
-    is_trailing: bool,
+    dispatch: &HigherOrderDispatch<'_>,
 ) -> Option<KotlinType> {
-    let clean_container = receiver_type.base_name();
-    let candidate_containers =
-        super::member_ranking::collect_candidate_containers(clean_container, index);
-
-    for container_name in &candidate_containers {
-        if let Some(decls) = index.container_to_decls.get(container_name.as_str()) {
-            for (url, decl) in decls.iter().filter(|(_, d)| d.name == callee) {
-                if !is_callable_function_decl(decl)
-                    || (decl.is_private && url.as_ref() != current_url)
-                {
-                    continue;
-                }
-                let candidate = TypedCandidate::new(decl);
-                if candidate.sig_info.receiver.is_some() {
-                    continue;
-                }
-                if let Some(res) = solve_decl_higher_order_call(
-                    index,
-                    decl,
-                    url.as_ref(),
-                    &candidate.sig_info,
-                    Some(receiver_type),
-                    explicit_type_args,
-                    lambda_ret,
-                    arg_idx,
-                    is_trailing,
-                ) {
-                    return Some(res);
-                }
-            }
-        }
+    if !dispatch.extensions_only
+        && let Some(res) =
+            resolve_container_higher_order(index, current_url, receiver_type, dispatch)
+    {
+        return Some(res);
     }
 
-    for candidate in collect_ranked_extension_candidates(index, current_url, receiver_type, callee)
+    for candidate in
+        collect_ranked_extension_candidates(index, current_url, receiver_type, dispatch.callee)
     {
         if let Some(res) = solve_decl_higher_order_call(
             index,
@@ -202,16 +261,16 @@ fn resolve_member_higher_order(
             candidate.url,
             &candidate.sig_info,
             Some(receiver_type),
-            explicit_type_args,
-            lambda_ret,
-            arg_idx,
-            is_trailing,
+            dispatch.explicit_type_args,
+            dispatch.lambda_ret,
+            dispatch.arg_idx,
+            dispatch.is_trailing,
         ) {
             return Some(res);
         }
     }
 
-    if let Some(builtin_sig) = super::scope_lambda::get_builtin_scope_function(callee)
+    if let Some(builtin_sig) = super::scope_lambda::get_builtin_scope_function(dispatch.callee)
         && let Some(sig_info) = SignatureInfo::parse(builtin_sig)
     {
         return solve_sig_info_higher_order_call(
@@ -219,11 +278,11 @@ fn resolve_member_higher_order(
             current_url,
             &sig_info,
             Some(receiver_type),
-            explicit_type_args,
-            lambda_ret,
-            arg_idx,
+            dispatch.explicit_type_args,
+            dispatch.lambda_ret,
+            dispatch.arg_idx,
             false,
-            is_trailing,
+            dispatch.is_trailing,
         );
     }
     None
@@ -232,13 +291,9 @@ fn resolve_member_higher_order(
 fn resolve_toplevel_higher_order(
     index: &WorkspaceIndex,
     current_url: &Url,
-    callee: &str,
-    explicit_type_args: &[KotlinType],
-    lambda_ret: Option<&KotlinType>,
-    arg_idx: usize,
-    is_trailing: bool,
+    dispatch: &HigherOrderDispatch<'_>,
 ) -> Option<KotlinType> {
-    if let Some(decls) = index.name_to_decls.get(callee) {
+    if let Some(decls) = index.name_to_decls.get(dispatch.callee) {
         for (url, decl) in decls {
             if decl.container_name.is_none()
                 && decl.kind == SymbolKind::FUNCTION
@@ -252,10 +307,10 @@ fn resolve_toplevel_higher_order(
                         url.as_ref(),
                         &candidate.sig_info,
                         None,
-                        explicit_type_args,
-                        lambda_ret,
-                        arg_idx,
-                        is_trailing,
+                        dispatch.explicit_type_args,
+                        dispatch.lambda_ret,
+                        dispatch.arg_idx,
+                        dispatch.is_trailing,
                     )
                 {
                     return Some(res);
@@ -264,7 +319,7 @@ fn resolve_toplevel_higher_order(
         }
     }
 
-    if let Some(builtin_sig) = super::scope_lambda::get_builtin_scope_function(callee)
+    if let Some(builtin_sig) = super::scope_lambda::get_builtin_scope_function(dispatch.callee)
         && let Some(sig_info) = SignatureInfo::parse(builtin_sig)
         && sig_info.receiver.is_none()
     {
@@ -273,11 +328,11 @@ fn resolve_toplevel_higher_order(
             current_url,
             &sig_info,
             None,
-            explicit_type_args,
-            lambda_ret,
-            arg_idx,
+            dispatch.explicit_type_args,
+            dispatch.lambda_ret,
+            dispatch.arg_idx,
             false,
-            is_trailing,
+            dispatch.is_trailing,
         );
     }
     None

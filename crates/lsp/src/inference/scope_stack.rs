@@ -12,8 +12,7 @@ use super::trace::Tracer;
 use super::types::KotlinType;
 use crate::indexer::{DeclarationItem, WorkspaceIndex};
 use crate::parser::{
-    extract_identifier_text, extract_type_annotation, find_enclosing_declaration_node,
-    find_node_at_position, parse_source,
+    extract_identifier_text, find_enclosing_declaration_node, find_node_at_position, parse_source,
 };
 use crate::syntax::ast_extra::extract_single_expression_body;
 use crate::syntax::ast_util::extract_initializer_node;
@@ -93,6 +92,16 @@ impl<'a> ScopeContext<'a> {
     }
 }
 
+fn resolve_qualified_scope_type(
+    index: &WorkspaceIndex,
+    current_url: &Url,
+    type_name: &str,
+) -> Option<KotlinType> {
+    let full = resolve_full_type_name(index, current_url, type_name);
+    let parsed = super::types::parse_type_signature(&full)?;
+    Some(qualify_type(index, current_url, &parsed))
+}
+
 fn push_enclosing_receiver<'a>(
     ctx: &mut ScopeContext<'a>,
     index: &'a WorkspaceIndex,
@@ -134,18 +143,15 @@ fn push_enclosing_receiver<'a>(
     } else if kind == "function_declaration" {
         if let Some(ext_rec) =
             crate::syntax::ast_util::find_enclosing_extension_receiver(curr, source)
+            && let Some(qualified) = resolve_qualified_scope_type(index, current_url, &ext_rec)
         {
-            let full = resolve_full_type_name(index, current_url, &ext_rec);
-            if let Some(k_ty) = super::types::parse_type_signature(&full) {
-                let qualified = qualify_type(index, current_url, &k_ty);
-                let fn_name = extract_identifier_text(&curr, source).map(SmolStr::new);
-                ctx.push_receiver(
-                    qualified,
-                    ScopeReceiverKind::ExtensionFunction,
-                    fn_name,
-                    curr.start_byte(),
-                );
-            }
+            let fn_name = extract_identifier_text(&curr, source).map(SmolStr::new);
+            ctx.push_receiver(
+                qualified,
+                ScopeReceiverKind::ExtensionFunction,
+                fn_name,
+                curr.start_byte(),
+            );
         }
     } else if matches!(
         kind,
@@ -157,17 +163,15 @@ fn push_enclosing_receiver<'a>(
             } else {
                 ""
             });
-        if !class_name.is_empty() {
-            let full = resolve_full_type_name(index, current_url, class_name);
-            if let Some(k_ty) = super::types::parse_type_signature(&full) {
-                let qualified = qualify_type(index, current_url, &k_ty);
-                ctx.push_receiver(
-                    qualified,
-                    ScopeReceiverKind::ClassBody,
-                    Some(SmolStr::new(class_name)),
-                    curr.start_byte(),
-                );
-            }
+        if !class_name.is_empty()
+            && let Some(qualified) = resolve_qualified_scope_type(index, current_url, class_name)
+        {
+            ctx.push_receiver(
+                qualified,
+                ScopeReceiverKind::ClassBody,
+                Some(SmolStr::new(class_name)),
+                curr.start_byte(),
+            );
         }
     }
 }
@@ -217,7 +221,7 @@ pub fn collect_implicit_receivers(
         .collect()
 }
 
-fn eval_function_expr_with_scope(
+pub(crate) fn eval_function_expr_with_scope(
     index: &WorkspaceIndex,
     decl_url: &Url,
     decl_source: &str,
@@ -247,51 +251,13 @@ fn eval_function_expr_with_scope(
     infer_expression_node(&mut eval_ctx, expr_node)
 }
 
-pub fn find_local_function_return_type(
-    ctx: InferenceContext<'_, '_, '_>,
-    fn_name: &str,
-) -> Option<KotlinType> {
-    let parsed_tree = ctx
-        .root
-        .is_none()
-        .then(|| parse_source(ctx.source))
-        .flatten();
-    let root_node = ctx
-        .root
-        .or_else(|| parsed_tree.as_ref().map(|t| t.root_node()))?;
-    let target_node = find_node_at_position(root_node, ctx.pos)?;
-    let offset = crate::position::position_to_byte_offset(ctx.pos, ctx.source);
-    let found_node = crate::syntax::scope::find_lexical_binding_node_before(
-        target_node,
-        fn_name,
-        ctx.source,
-        offset,
-        crate::syntax::scope::BindingRole::DirectCall,
-    )?;
-    if found_node.kind() != "function_declaration" {
-        return None;
-    }
-    if let Some(ret_str) = extract_type_annotation(&found_node, ctx.source)
-        && let Some(ret_ty) = KotlinType::parse(ret_str)
-    {
-        return Some(qualify_type(ctx.index, ctx.current_url, &ret_ty));
-    }
-    let Some(expr_node) = extract_initializer_node(&found_node).or_else(|| {
-        found_node
-            .children(&mut found_node.walk())
+pub(crate) fn extract_function_expr_body<'a>(fn_node: &Node<'a>) -> Option<Node<'a>> {
+    extract_initializer_node(fn_node).or_else(|| {
+        fn_node
+            .children(&mut fn_node.walk())
             .find(|c| c.kind() == "function_body")
             .and_then(|body| extract_initializer_node(&body))
-    }) else {
-        return Some(KotlinType::UNIT);
-    };
-    eval_function_expr_with_scope(
-        ctx.index,
-        ctx.current_url,
-        ctx.source,
-        root_node,
-        expr_node,
-        ctx.depth,
-    )
+    })
 }
 
 pub fn infer_single_expression_with_root(
@@ -310,13 +276,9 @@ pub fn infer_single_expression_with_root(
     let id_node = find_node_at_position(root_node, decl.selection_range.start)?;
     let fn_node = find_enclosing_declaration_node(id_node);
 
-    if let Some(expr_node) = extract_initializer_node(&fn_node).or_else(|| {
-        fn_node
-            .children(&mut fn_node.walk())
-            .find(|c| c.kind() == "function_body")
-            .and_then(|body| extract_initializer_node(&body))
-    }) && let Some(inferred) =
-        eval_function_expr_with_scope(index, decl_url, decl_source, root_node, expr_node, depth)
+    if let Some(expr_node) = extract_function_expr_body(&fn_node)
+        && let Some(inferred) =
+            eval_function_expr_with_scope(index, decl_url, decl_source, root_node, expr_node, depth)
     {
         return Some(inferred);
     }

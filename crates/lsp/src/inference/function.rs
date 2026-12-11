@@ -6,11 +6,12 @@ use super::call::solve_call_decl_info_return_type_traced;
 use super::call_parser::{CallInfo, parse_call_expression};
 use super::constructor::find_constructor_return_type;
 use super::context::InferenceContext;
-use super::overload::{TypedCandidate, score_typed_candidate};
-use super::qualification::{
-    is_aliased_import_target, is_container_member_imported, is_declaration_visible, qualify_type,
+use super::function_rank::{
+    find_local_function_return_type_with_scope, is_callable_top_level_or_in_scope,
+    matches_strict_arity, rank_top_level_candidates,
 };
-use super::scope_function::collect_visible_containers_url_depth;
+use super::overload::TypedCandidate;
+use super::qualification::{is_aliased_import_target, qualify_type};
 pub use super::scope_stack::infer_single_expression_function_return_type;
 use super::scope_stack::infer_single_expression_with_root;
 use super::signature::SignatureInfo;
@@ -18,9 +19,7 @@ use super::trace::Tracer;
 use super::types::KotlinType;
 use crate::indexer::{DeclarationItem, WorkspaceIndex};
 use crate::syntax::ast_call_view::parse_call_arg;
-use crate::syntax::signature::{
-    extract_receiver_type_from_signature, extract_return_type_from_signature,
-};
+use crate::syntax::signature::extract_return_type_from_signature;
 
 /// Infer the return type of a function given its name and calling context
 pub fn infer_function_return_type(
@@ -56,6 +55,29 @@ pub fn find_function_return_type_depth(
     root: Option<Node>,
     depth: usize,
 ) -> Option<KotlinType> {
+    find_function_return_type_with_arity(
+        index,
+        current_url,
+        call_expr,
+        pos,
+        source,
+        root,
+        depth,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn find_function_return_type_with_arity(
+    index: &WorkspaceIndex,
+    current_url: &Url,
+    call_expr: &str,
+    pos: Position,
+    source: &str,
+    root: Option<Node>,
+    depth: usize,
+    strict_arity: bool,
+) -> Option<KotlinType> {
     if depth > super::MAX_INFERENCE_DEPTH {
         return None;
     }
@@ -69,93 +91,26 @@ pub fn find_function_return_type_depth(
         return Some(ctor_type);
     }
 
-    if let Some(inferred) = find_top_level_function_return_type(ctx.reborrow(), fn_name, &call_info)
+    if let Some(inferred) =
+        find_top_level_function_return_type(ctx.reborrow(), fn_name, &call_info, strict_arity)
     {
         return Some(inferred);
     }
 
     if let Some(inferred) =
-        find_definition_function_return_type(ctx.reborrow(), fn_name, &call_info)
+        find_definition_function_return_type(ctx.reborrow(), fn_name, &call_info, strict_arity)
     {
         return Some(inferred);
     }
 
-    super::scope_stack::find_local_function_return_type(ctx, fn_name)
-}
-
-fn is_callable_top_level_or_in_scope(
-    ctx: &InferenceContext<'_, '_, '_>,
-    url: &Url,
-    decl: &DeclarationItem,
-    visible_containers: &mut Option<HashSet<String>>,
-) -> bool {
-    if !matches!(decl.kind, SymbolKind::FUNCTION | SymbolKind::METHOD) {
-        return false;
-    }
-    if decl.is_private && url != ctx.current_url {
-        return false;
-    }
-    let Some(ref container) = decl.container_name else {
-        return is_declaration_visible(ctx.index, ctx.current_url, url, decl);
-    };
-    let short_container = container.rsplit('.').next().unwrap_or(container.as_str());
-    if is_container_member_imported(ctx.index, ctx.current_url, short_container, &decl.name) {
-        return true;
-    }
-    let containers = visible_containers.get_or_insert_with(|| {
-        collect_visible_containers_url_depth(
-            ctx.index,
-            ctx.current_url,
-            ctx.root,
-            ctx.pos,
-            ctx.source,
-            ctx.depth,
-        )
-    });
-    if !containers.contains(container.as_str()) && !containers.contains(short_container) {
-        return false;
-    }
-    let is_extension = decl
-        .signature
-        .as_deref()
-        .and_then(extract_receiver_type_from_signature)
-        .is_some();
-    !is_extension || is_declaration_visible(ctx.index, ctx.current_url, url, decl)
-}
-
-fn rank_top_level_candidates<'a>(
-    candidates: &[(
-        &'a std::sync::Arc<Url>,
-        &'a std::sync::Arc<DeclarationItem>,
-        TypedCandidate<'a>,
-    )],
-    parsed_args: &[crate::syntax::ast_call_view::ParsedCallArg],
-    inferred_arg_types: &[Option<KotlinType>],
-    index: &WorkspaceIndex,
-) -> Vec<usize> {
-    let mut scored: Vec<_> = candidates
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, (url, decl, typed))| {
-            let is_src = crate::indexer::is_source_url(url);
-            let score =
-                score_typed_candidate(typed, is_src, parsed_args, inferred_arg_types, index)?;
-            let is_top_level = decl.container_name.is_none() && typed.sig_info.receiver.is_none();
-            Some((idx, (score, is_top_level)))
-        })
-        .collect();
-    scored.sort_by_key(|a| std::cmp::Reverse(a.1));
-    if scored.is_empty() {
-        (0..candidates.len()).collect()
-    } else {
-        scored.into_iter().map(|(idx, _)| idx).collect()
-    }
+    find_local_function_return_type_with_scope(ctx, fn_name, strict_arity)
 }
 
 fn find_top_level_function_return_type(
     mut ctx: InferenceContext<'_, '_, '_>,
     fn_name: &str,
     call_info: &CallInfo,
+    strict_arity: bool,
 ) -> Option<KotlinType> {
     let decls = ctx.index.name_to_decls.get(fn_name)?;
     let mut visible_containers: Option<HashSet<String>> = None;
@@ -185,8 +140,13 @@ fn find_top_level_function_return_type(
         ctx.depth,
     );
 
-    for idx in rank_top_level_candidates(&candidates, &parsed_args, &inferred_arg_types, ctx.index)
-    {
+    for idx in rank_top_level_candidates(
+        &candidates,
+        &parsed_args,
+        &inferred_arg_types,
+        ctx.index,
+        strict_arity,
+    ) {
         let (url, decl, ref typed) = candidates[idx];
         if let Some(inferred) = resolve_candidate_decl_return_type(
             ctx.sub(),
@@ -206,13 +166,15 @@ fn find_definition_function_return_type(
     mut ctx: InferenceContext<'_, '_, '_>,
     fn_name: &str,
     call_info: &CallInfo,
+    strict_arity: bool,
 ) -> Option<KotlinType> {
     let cf = ctx.index.files.get(ctx.current_url)?;
-    if let Some(decl) = cf
-        .declarations
-        .iter()
-        .find(|d| d.name == fn_name && matches!(d.kind, SymbolKind::FUNCTION | SymbolKind::METHOD))
-    {
+    let mut visible_containers: Option<HashSet<String>> = None;
+    if let Some(decl) = cf.declarations.iter().find(|d| {
+        d.name == fn_name
+            && is_callable_top_level_or_in_scope(&ctx, ctx.current_url, d, &mut visible_containers)
+            && (!strict_arity || matches_strict_arity(d, ctx.current_url, call_info, ctx.index))
+    }) {
         let current_url = ctx.current_url.clone();
         return resolve_candidate_decl_return_type(ctx, &current_url, decl, None, call_info, None);
     }
@@ -224,6 +186,7 @@ fn find_definition_function_return_type(
     for (url, decl) in ctx.index.name_to_decls.get(real_name)? {
         if matches!(decl.kind, SymbolKind::FUNCTION | SymbolKind::METHOD)
             && is_aliased_import_target(ctx.index, imp, url.as_ref(), decl)
+            && (!strict_arity || matches_strict_arity(decl, url.as_ref(), call_info, ctx.index))
             && let Some(inferred) = resolve_candidate_decl_return_type(
                 ctx.sub(),
                 url.as_ref(),

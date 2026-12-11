@@ -153,6 +153,12 @@ fn verify_explicit_receiver_conformance(
     if let Some(inferred_type) =
         crate::inference::infer_node_type(index, cand_url, *receiver_node, source, file_root)
     {
+        if matches!(
+            inferred_type.unwrap_nullable_ref(),
+            crate::inference::KotlinType::TypeParam(_)
+        ) {
+            return true;
+        }
         let full_type =
             crate::inference::resolve_full_type_name(index, cand_url, inferred_type.base_name());
         return conforms_to_container_or_companion(index, &full_type, target_container);

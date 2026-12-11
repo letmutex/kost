@@ -250,7 +250,13 @@ fn collect_declarations(
         let item_is_expect = item.is_expect;
         file_symbols.declarations.push(item);
 
-        super::hierarchy::handle_declaration_extensions(&decl_node, source, name, file_symbols);
+        super::hierarchy::handle_declaration_extensions(
+            &decl_node,
+            source,
+            name,
+            container,
+            file_symbols,
+        );
 
         if matches!(
             node_kind(decl_node),
