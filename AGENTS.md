@@ -5,7 +5,8 @@
 - Run `clippy` before tests if you've created some large changes
 - Don't waste tokens to read `build_lint.rs`; custom lint rules are in `build.rs`
 - Don't waste tokens on writing scripts to check file lines if you just want to check violations; cargo check will do its job
-- For bug handling, write tests to fail before updating the source, when possible
+- Write tests to fail before fixing the bugs, when possible
+- Don't extract assertions in tests; extract setups, fixtures, or actions when needed
 - In binary code, use `concat_str!` or `concat_smol_str!` instead of `format!` for string concatenation when possible
 - AST first matching for features and fixes; skipping tree sitter to use string scanning or string matching requires a strong, unavoidable reason
 - Converting typed nodes to strings for string matching is directly considered harmful. Requires explicit approval if it's unavoidable
