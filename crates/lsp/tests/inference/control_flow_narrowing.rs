@@ -204,12 +204,20 @@ fun test(x: Any) {
 }
 
 #[test]
-fn generic_class_unification_does_not_blindly_subsume_incompatible_arguments() {
+fn covariant_collection_join_widens_incompatible_elements() {
     let index = WorkspaceIndex::new();
     let t1 = lsp::parse_type_signature("List<Int>").unwrap();
     let t2 = lsp::parse_type_signature("List<String>").unwrap();
     let lub = unify_types(&index, &[t1, t2]);
-    // Should NOT be List<String> or List<Int>; falls back to Any when conflicting
+    assert_eq!(lub, KotlinType::parse("List<Any>"));
+}
+
+#[test]
+fn invariant_collection_join_does_not_widen_elements() {
+    let index = WorkspaceIndex::new();
+    let first = KotlinType::parse("MutableList<Int>").unwrap();
+    let second = KotlinType::parse("MutableList<String>").unwrap();
+    let lub = unify_types(&index, &[first, second]);
     assert_eq!(lub, Some(KotlinType::ANY));
 }
 

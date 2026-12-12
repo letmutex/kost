@@ -2,6 +2,7 @@ use tower_lsp::lsp_types::{Position, SymbolKind, Url};
 use tree_sitter::Node;
 
 use super::ast_eval::{AstEvalContext, infer_expression_node};
+use super::call_parser::ast_call_info;
 use super::callable_reference::resolve_callable_reference;
 use super::member::{
     MemberLookupMode, resolve_member_call_info_with_mode, resolve_member_type_kt_depth_traced,
@@ -59,8 +60,7 @@ pub fn infer_navigation_node(ctx: &mut AstEvalContext, node: Node) -> Option<Kot
         .node_source
         .get(op_node.end_byte()..node.end_byte())?
         .trim();
-    let is_lhs_nullable = lhs_ty.is_nullable();
-    let non_null_lhs = lhs_ty.make_non_null();
+    let receiver = lhs_ty.navigation_receiver(is_safe);
     let nav_pos = crate::position::point_to_position(suffix_node.start_position());
     let lookup_mode = if super::ast_eval::is_navigation_qualifier(node) {
         MemberLookupMode::Any
@@ -69,11 +69,11 @@ pub fn infer_navigation_node(ctx: &mut AstEvalContext, node: Node) -> Option<Kot
     };
     let mut member_res = resolve_member_type_kt_with_mode(
         ctx.sub_with_pos(nav_pos),
-        &non_null_lhs,
+        receiver,
         member_expr,
         lookup_mode,
     )?;
-    if is_safe || is_lhs_nullable {
+    if is_safe {
         member_res = member_res.make_nullable();
     }
     Some(member_res)
@@ -192,7 +192,7 @@ pub(crate) fn infer_view_arg_types(
         .iter()
         .map(|arg| {
             let expr_node = AstCallView::argument_expression(*arg).unwrap_or(*arg);
-            let mut sub_ctx = ctx.sub().with_expected(None);
+            let mut sub_ctx = ctx.sub_with_expected(None);
             infer_expression_node(&mut sub_ctx, expr_node)
         })
         .collect()
@@ -205,23 +205,16 @@ fn infer_unqualified_call_node(
 ) -> Option<KotlinType> {
     let call_text = ctx.node_text(node)?;
     let call_pos = find_call_pos(call_view, node);
-    let direct = if super::lambda_call::is_call_with_lambda(call_text) {
+    let view = call_view?;
+    let direct = if view.trailing_lambda.is_some() {
         super::lambda_call::resolve_higher_order_call(
             ctx.ctx.reborrow().at_pos(call_pos),
             None,
             call_text,
         )
     } else {
-        super::function::find_function_return_type_with_arity(
-            ctx.index,
-            ctx.current_url,
-            call_text,
-            call_pos,
-            ctx.source,
-            ctx.root,
-            ctx.depth,
-            true,
-        )
+        let info = ast_call_info(ctx, view, view.callee_node?)?;
+        super::function::resolve_function_call(ctx.ctx.reborrow().at_pos(call_pos), &info, true)
     };
     if direct.is_some() {
         return direct;
@@ -260,17 +253,19 @@ fn infer_navigation_call_node(
         .get(op_node.end_byte()..node.end_byte())?
         .trim();
 
-    let is_lhs_nullable = lhs_ty.is_nullable();
-    let non_null_lhs = lhs_ty.make_non_null();
+    let receiver = lhs_ty.navigation_receiver(is_safe);
     let call_pos = find_call_pos(call_view, suffix_node);
-    let direct = if !super::lambda_call::is_call_with_lambda(member_expr)
-        && let Some(view) = call_view
+    let direct = if let Some(view) = call_view
+        && view.trailing_lambda.is_none()
     {
-        let call_info = super::call_parser::parse_call_expression(member_expr);
+        let member = suffix_node
+            .named_children(&mut suffix_node.walk())
+            .find(|child| child.kind() == "simple_identifier")?;
+        let call_info = ast_call_info(ctx, view, member)?;
         let inferred_args = infer_view_arg_types(ctx, view);
         resolve_member_call_info_with_mode(
             ctx.sub_with_pos(call_pos),
-            &non_null_lhs,
+            receiver,
             member_expr,
             &call_info,
             &inferred_args,
@@ -280,7 +275,7 @@ fn infer_navigation_call_node(
     } else {
         resolve_member_type_kt_with_mode(
             ctx.sub_with_pos(call_pos),
-            &non_null_lhs,
+            receiver,
             member_expr,
             MemberLookupMode::CallableOnly,
         )
@@ -290,16 +285,13 @@ fn infer_navigation_call_node(
             .node_source
             .get(op_node.end_byte()..callee_node.end_byte())?
             .trim();
-        let value_ty = resolve_member_type_kt_depth_traced(
-            ctx.sub_with_pos(call_pos),
-            &non_null_lhs,
-            member_name,
-        )?;
+        let value_ty =
+            resolve_member_type_kt_depth_traced(ctx.sub_with_pos(call_pos), receiver, member_name)?;
         super::ast_operator::infer_invoke_on_type(ctx, node, &value_ty, call_view, call_pos)
     })?;
 
     let mut kt_res = member_res;
-    if is_safe || is_lhs_nullable {
+    if is_safe {
         kt_res = kt_res.make_nullable();
     }
     Some(kt_res)
@@ -326,19 +318,17 @@ pub fn infer_call_node(ctx: &mut AstEvalContext, node: Node) -> Option<KotlinTyp
                 )
             })
             .or_else(|| {
-                let call_text = ctx.node_text(node)?;
-                (!super::lambda_call::is_call_with_lambda(call_text)).then(|| {
-                    let call_pos = find_call_pos(call_view.as_ref(), node);
-                    super::function::find_function_return_type_depth(
-                        ctx.index,
-                        ctx.current_url,
-                        call_text,
-                        call_pos,
-                        ctx.source,
-                        ctx.root,
-                        ctx.depth,
-                    )
-                })?
+                let view = call_view.as_ref()?;
+                if view.trailing_lambda.is_some() {
+                    return None;
+                }
+                let info = ast_call_info(ctx, view, callee_node)?;
+                let call_pos = find_call_pos(Some(view), node);
+                super::function::resolve_function_call(
+                    ctx.ctx.reborrow().at_pos(call_pos),
+                    &info,
+                    false,
+                )
             })
     } else {
         super::ast_operator::infer_invoke_on_callee(ctx, node, callee_node, call_view.as_ref())

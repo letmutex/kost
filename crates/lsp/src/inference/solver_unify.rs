@@ -7,20 +7,6 @@ use super::unify::{is_class_subtype, unify_two_types};
 use crate::indexer::WorkspaceIndex;
 
 impl<'a> ConstraintSystem<'a> {
-    pub(crate) fn is_decl_site_out(&self, class_name: &str, idx: usize) -> bool {
-        let Some(decls) = self.index.name_to_decls.get(class_name) else {
-            return false;
-        };
-        for (_, d) in decls {
-            if let Some(sig_info) = super::signature::SignatureInfo::from_decl(d)
-                && let Some(tp) = sig_info.type_params.get(idx)
-            {
-                return tp.is_out;
-            }
-        }
-        false
-    }
-
     pub(crate) fn instantiate_super_args(
         &self,
         sub_name: &str,
@@ -100,16 +86,17 @@ impl<'a> ConstraintSystem<'a> {
         );
         if n1_clean == n2_clean || n1_s == n2_s {
             if a1.len() == a2.len() {
-                let is_cov = super::types::standard::StandardInterface::from_name(n2_s)
-                    .is_some_and(|iface| iface.is_collection());
+                if a1.is_empty() {
+                    return true;
+                }
+                let params = super::unify::class_parameters(self.index, n2_clean);
                 return a1
                     .iter()
                     .zip(a2.iter())
                     .enumerate()
                     .all(|(idx, (arg1, arg2))| {
-                        let v = if is_cov
+                        let v = if super::unify::is_covariant(n2_clean, &params, idx)
                             || arg2.variance == Variance::Out
-                            || self.is_decl_site_out(n2_s, idx)
                         {
                             Variance::Out
                         } else {

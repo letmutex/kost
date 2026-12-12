@@ -187,6 +187,7 @@ pub fn is_ast_evaluable_kind(kind: &str) -> bool {
     matches!(
         kind,
         "parenthesized_expression"
+            | "prefix_expression"
             | "integer_literal"
             | "long_literal"
             | "hex_literal"

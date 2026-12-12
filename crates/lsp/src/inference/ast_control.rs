@@ -81,9 +81,16 @@ pub fn infer_if_expression(ctx: &mut AstEvalContext, node: Node) -> Option<Kotli
     }
 }
 
-/// Infer when_expression: compute least upper bound across all when_entry branches
-pub fn infer_when_expression(ctx: &mut AstEvalContext, node: Node) -> Option<KotlinType> {
+struct WhenSubject<'tree> {
+    name: Option<SmolStr>,
+    node: Option<Node<'tree>>,
+    is_val: bool,
+    binding: Option<(SmolStr, KotlinType)>,
+}
+
+fn when_subject<'tree>(ctx: &mut AstEvalContext, node: Node<'tree>) -> WhenSubject<'tree> {
     let mut subject_name: Option<SmolStr> = None;
+    let mut subject_node = None;
     let mut subject_is_val = false;
     let mut subject_binding: Option<(SmolStr, KotlinType)> = None;
     let mut cursor = node.walk();
@@ -120,11 +127,28 @@ pub fn infer_when_expression(ctx: &mut AstEvalContext, node: Node) -> Option<Kot
                 && let Some(txt) = ctx.node_text(expr)
             {
                 subject_name = Some(txt.into());
+                subject_node = Some(expr);
             }
             break;
         }
     }
 
+    WhenSubject {
+        name: subject_name,
+        node: subject_node,
+        is_val: subject_is_val,
+        binding: subject_binding,
+    }
+}
+
+/// Infer when_expression: compute least upper bound across all when_entry branches
+pub fn infer_when_expression(ctx: &mut AstEvalContext, node: Node) -> Option<KotlinType> {
+    let WhenSubject {
+        name: subject_name,
+        node: subject_node,
+        is_val: subject_is_val,
+        binding: mut subject_binding,
+    } = when_subject(ctx, node);
     let mut unified: Option<KotlinType> = None;
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -136,6 +160,21 @@ pub fn infer_when_expression(ctx: &mut AstEvalContext, node: Node) -> Option<Kot
                 entry_ctx
                     .local_bindings
                     .push((s_name.clone(), s_ty.clone()));
+            }
+            // Update the binding for subsequent entries only. This entry already
+            // has its own copy of the original subject.
+            if let Some(name) = &subject_name
+                && matches_null(child)
+                && (subject_is_val
+                    || super::ast_narrowing::is_immutable_target(&entry_ctx, name, child))
+            {
+                if let Some((_, ty)) = &mut subject_binding {
+                    *ty = ty.unwrap_nullable_ref().clone();
+                } else if let Some(expr) = subject_node
+                    && let Some(ty) = infer_expression_node(&mut entry_ctx.sub(), expr)
+                {
+                    subject_binding = Some((name.clone(), ty.make_non_null()));
+                }
             }
             let bindings = extract_when_entry_bindings(
                 &mut entry_ctx,
@@ -216,6 +255,15 @@ fn register_local_decl_in_branch(ctx: &mut AstEvalContext, decl: Node) {
     if let Some(t) = ty {
         ctx.local_bindings.push((name.into(), t));
     }
+}
+
+fn matches_null(entry: Node) -> bool {
+    entry.named_children(&mut entry.walk()).any(|condition| {
+        condition.kind() == "when_condition"
+            && condition
+                .named_children(&mut condition.walk())
+                .any(super::ast_narrowing::is_null_node)
+    })
 }
 
 fn find_when_entry_body(entry: Node) -> Option<Node> {

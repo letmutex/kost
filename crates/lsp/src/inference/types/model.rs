@@ -83,6 +83,16 @@ impl KotlinType {
     pub const STRING: Self = Self::Primitive(PrimitiveType::String);
     pub const ANY: Self = Self::Primitive(PrimitiveType::Any);
     pub const NOTHING: Self = Self::Nothing;
+    pub const UINT: Self = Self::simple_builtin("UInt");
+    pub const ULONG: Self = Self::simple_builtin("ULong");
+
+    const fn simple_builtin(name: &'static str) -> Self {
+        Self::Class {
+            name: SmolStr::new_static(name),
+            args: Vec::new(),
+        }
+    }
+
     pub const NUMBER: Self = Self::Class {
         name: smol_str::SmolStr::new_static("kotlin.Number"),
         args: Vec::new(),
@@ -176,6 +186,14 @@ impl KotlinType {
     }
 
     #[inline]
+    pub(in crate::inference) fn navigation_receiver(&self, safe: bool) -> &Self {
+        if safe {
+            self.unwrap_nullable_ref()
+        } else {
+            self
+        }
+    }
+
     pub fn unwrap_nullable_ref(&self) -> &Self {
         match self {
             Self::Nullable(inner) => inner.unwrap_nullable_ref(),

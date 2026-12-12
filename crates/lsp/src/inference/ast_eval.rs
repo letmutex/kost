@@ -67,10 +67,17 @@ impl<'a, 't, 'tr> AstEvalContext<'a, 't, 'tr> {
     }
 
     pub fn sub<'s>(&'s mut self) -> AstEvalContext<'a, 's, 'tr> {
+        self.sub_with_expected(self.expected_type.clone())
+    }
+
+    pub fn sub_with_expected(
+        &mut self,
+        expected_type: Option<KotlinType>,
+    ) -> AstEvalContext<'a, '_, 'tr> {
         AstEvalContext {
             ctx: self.ctx.sub(),
             node_source: self.node_source,
-            expected_type: self.expected_type.clone(),
+            expected_type,
             scope_stack: self.scope_stack.clone(),
             local_bindings: self.local_bindings.clone(),
         }
@@ -167,6 +174,7 @@ pub fn infer_expression_node(ctx: &mut AstEvalContext, node: Node) -> Option<Kot
     }
 
     match node.kind() {
+        "prefix_expression" => super::ast_literal::infer_negative_literal(ctx, node),
         "parenthesized_expression" => infer_parenthesized(ctx, node),
         "elvis_expression" => super::ast_binary::infer_elvis_node(ctx, node),
         "as_expression" => {

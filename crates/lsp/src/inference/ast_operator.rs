@@ -41,14 +41,14 @@ pub fn infer_indexing_node(ctx: &mut AstEvalContext, node: Node) -> Option<Kotli
         return None;
     }
 
-    let receiver_ty = infer_expression_node(&mut ctx.sub().with_expected(None), receiver)?;
+    let receiver_ty = infer_expression_node(&mut ctx.sub_with_expected(None), receiver)?;
     let mut value_args = Vec::with_capacity(index_nodes.len());
     let mut inferred_args = Vec::with_capacity(index_nodes.len());
     for arg_node in index_nodes {
         let arg_text = ctx.node_text(arg_node)?;
         value_args.push(arg_text);
         inferred_args.push(infer_expression_node(
-            &mut ctx.sub().with_expected(None),
+            &mut ctx.sub_with_expected(None),
             arg_node,
         ));
     }
@@ -164,7 +164,7 @@ pub fn infer_invoke_on_type(
         if let Some(text) = ctx.node_text(lambda) {
             value_args.push(text);
             inferred_args.push(infer_expression_node(
-                &mut ctx.sub().with_expected(None),
+                &mut ctx.sub_with_expected(None),
                 lambda,
             ));
         }
@@ -195,7 +195,7 @@ pub fn infer_invoke_on_callee(
     callee_node: Node,
     call_view: Option<&AstCallView>,
 ) -> Option<KotlinType> {
-    let callee_ty = infer_expression_node(&mut ctx.sub().with_expected(None), callee_node)?;
+    let callee_ty = infer_expression_node(&mut ctx.sub_with_expected(None), callee_node)?;
     let call_pos = find_call_pos(call_view, call_node);
     infer_invoke_on_type(ctx, call_node, &callee_ty, call_view, call_pos)
 }

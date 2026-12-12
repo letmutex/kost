@@ -12,31 +12,8 @@ pub fn infer_literal(ctx: &AstEvalContext, node: Node) -> Option<KotlinType> {
 /// Infer literal type by node kind and source text
 pub fn infer_literal_kind_and_text(kind: &str, text: &str) -> Option<KotlinType> {
     match kind {
-        "integer_literal" => {
-            if text.ends_with('L') || text.ends_with('l') {
-                Some(KotlinType::LONG)
-            } else if text.ends_with('u') || text.ends_with('U') {
-                Some(KotlinType::simple_class("UInt"))
-            } else {
-                Some(KotlinType::INT)
-            }
-        }
-        "long_literal" => Some(KotlinType::LONG),
-        "hex_literal" | "bin_literal" => {
-            if text.ends_with('L') || text.ends_with('l') {
-                Some(KotlinType::LONG)
-            } else if text.ends_with('u') || text.ends_with('U') {
-                Some(KotlinType::simple_class("UInt"))
-            } else {
-                Some(KotlinType::INT)
-            }
-        }
-        "unsigned_literal" => {
-            if text.ends_with('L') || text.ends_with('l') {
-                Some(KotlinType::simple_class("ULong"))
-            } else {
-                Some(KotlinType::simple_class("UInt"))
-            }
+        "integer_literal" | "long_literal" | "hex_literal" | "bin_literal" | "unsigned_literal" => {
+            integer_type(text, false)
         }
         "real_literal" | "float_literal" => {
             if text.ends_with('F') || text.ends_with('f') {
@@ -52,6 +29,53 @@ pub fn infer_literal_kind_and_text(kind: &str, text: &str) -> Option<KotlinType>
         }
         "null" | "null_literal" => Some(KotlinType::NOTHING.make_nullable()),
         _ => None,
+    }
+}
+
+pub(super) fn infer_negative_literal(ctx: &AstEvalContext, node: Node) -> Option<KotlinType> {
+    if node.child(0)?.kind() != "-" {
+        return None;
+    }
+    let operand = node.named_child(0)?;
+    match operand.kind() {
+        "integer_literal" | "long_literal" | "hex_literal" | "bin_literal" => {
+            integer_type(ctx.node_text(operand)?, true)
+        }
+        "real_literal" | "float_literal" => infer_literal(ctx, operand),
+        _ => None,
+    }
+}
+
+fn integer_type(token: &str, negative: bool) -> Option<KotlinType> {
+    let digits = token.trim_end_matches(['L', 'l']);
+    let long = digits.len() != token.len();
+    let magnitude = digits.trim_end_matches(['U', 'u']);
+    let unsigned = magnitude.len() != digits.len();
+    let (radix, body) = match magnitude.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (16, &magnitude[2..]),
+        [b'0', b'b' | b'B', ..] => (2, &magnitude[2..]),
+        _ => (10, magnitude),
+    };
+    let value = body
+        .chars()
+        .filter(|digit| *digit != '_')
+        .try_fold(0u64, |value, digit| {
+            value
+                .checked_mul(radix as u64)?
+                .checked_add(digit.to_digit(radix)? as u64)
+        })?;
+    if unsigned {
+        Some(if long || value > u32::MAX as u64 {
+            KotlinType::ULONG
+        } else {
+            KotlinType::UINT
+        })
+    } else if value > i64::MAX as u64 + u64::from(negative) {
+        None
+    } else if long || value > i32::MAX as u64 + u64::from(negative) {
+        Some(KotlinType::LONG)
+    } else {
+        Some(KotlinType::INT)
     }
 }
 
