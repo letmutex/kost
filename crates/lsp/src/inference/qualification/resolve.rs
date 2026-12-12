@@ -21,7 +21,7 @@ fn find_matching_explicit_import(file: &FileSymbols, clean: &str) -> Option<Stri
     None
 }
 
-fn format_qualified_decl(
+pub(in crate::inference) fn format_qualified_decl(
     pkg: Option<&str>,
     container: Option<&smol_str::SmolStr>,
     clean: &str,

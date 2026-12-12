@@ -1,4 +1,7 @@
+use super::ast_eval::AstEvalContext;
+use crate::syntax::ast_call_view::AstCallView;
 use crate::syntax::signature::split_type_arguments;
+use tree_sitter::Node;
 
 /// Call info extracted from an expression string (e.g. `listOf<Int>(1, 2)` or `foo.bar(x)`)
 #[derive(Debug, Clone)]
@@ -6,6 +9,26 @@ pub struct CallInfo<'a> {
     pub callee: &'a str,
     pub explicit_type_args: Vec<String>,
     pub value_args: Vec<&'a str>,
+}
+
+pub(super) fn ast_call_info<'a>(
+    ctx: &AstEvalContext<'a, '_, '_>,
+    view: &AstCallView,
+    callee: Node,
+) -> Option<CallInfo<'a>> {
+    Some(CallInfo {
+        callee: ctx.node_text(callee)?,
+        explicit_type_args: view
+            .type_arguments
+            .iter()
+            .map(|arg| ctx.node_text(*arg).map(str::to_owned))
+            .collect::<Option<_>>()?,
+        value_args: view
+            .value_arguments
+            .iter()
+            .map(|arg| ctx.node_text(*arg))
+            .collect::<Option<_>>()?,
+    })
 }
 
 /// Parse a call expression into callee name, explicit type arguments, and value arguments

@@ -1,6 +1,8 @@
+use super::signature::{GenericParamInfo, SignatureInfo};
 use super::types::standard::{StandardInterface, is_lub_ignored_name};
-use super::types::{KotlinType, PrimitiveType};
+use super::types::{KotlinType, PrimitiveType, TypeArg, Variance};
 use crate::indexer::WorkspaceIndex;
+use tower_lsp::lsp_types::SymbolKind;
 
 /// Unify two types to their Least Upper Bound (LUB)
 pub fn unify_two_types(
@@ -59,7 +61,85 @@ pub fn unify_two_types(
     let c1 = unnull1.base_name();
     let c2 = unnull2.base_name();
 
+    if let (KotlinType::Class { name, args: left }, KotlinType::Class { args: right, .. }) =
+        (unnull1, unnull2)
+        && c1 == c2
+        && left.len() == right.len()
+        && !left.is_empty()
+        && let Some(args) = join_arguments(index, name, left, right)
+    {
+        return Some(KotlinType::class(name.clone(), args).with_nullability(is_nullable));
+    }
+
     unify_by_class_hierarchy(index, unnull1, unnull2, c1, c2, is_nullable)
+}
+
+pub(super) fn class_parameters(index: &WorkspaceIndex, name: &str) -> Vec<GenericParamInfo> {
+    if is_standard_collection(name) {
+        return Vec::new();
+    }
+    let short = name.rsplit('.').next().unwrap_or(name);
+    let Some(decls) = index.name_to_decls.get(short) else {
+        return Vec::new();
+    };
+    for (url, decl) in decls {
+        if !matches!(decl.kind, SymbolKind::CLASS | SymbolKind::INTERFACE) {
+            continue;
+        }
+        if name.contains('.') {
+            let package = index
+                .files
+                .get(url.as_ref())
+                .and_then(|file| file.package_name.as_deref());
+            if super::qualification::resolve::format_qualified_decl(
+                package,
+                decl.container_name.as_ref(),
+                short,
+            ) != name
+            {
+                continue;
+            }
+        }
+        if let Some(info) = SignatureInfo::from_decl(decl) {
+            return info.type_params;
+        }
+    }
+    Vec::new()
+}
+
+fn is_standard_collection(name: &str) -> bool {
+    (!name.contains('.') || name.starts_with("kotlin."))
+        && StandardInterface::from_qualified_name(name).is_some_and(|iface| iface.is_collection())
+}
+
+pub(super) fn is_covariant(name: &str, params: &[GenericParamInfo], position: usize) -> bool {
+    params.get(position).is_some_and(|param| param.is_out)
+        || (position == 0 && is_standard_collection(name))
+}
+
+fn join_arguments(
+    index: &WorkspaceIndex,
+    name: &str,
+    left: &[TypeArg],
+    right: &[TypeArg],
+) -> Option<Vec<TypeArg>> {
+    let params = class_parameters(index, name);
+    left.iter()
+        .zip(right)
+        .enumerate()
+        .map(|(position, (first, second))| {
+            if first == second {
+                return Some(first.clone());
+            }
+            if first.variance != Variance::Invariant
+                || second.variance != Variance::Invariant
+                || !is_covariant(name, &params, position)
+            {
+                return None;
+            }
+            unify_two_types(index, &first.type_ref, &second.type_ref).map(TypeArg::invariant)
+        })
+        .collect()
 }
 
 fn unify_by_class_hierarchy(

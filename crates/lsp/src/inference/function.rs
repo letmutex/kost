@@ -55,50 +55,32 @@ pub fn find_function_return_type_depth(
     root: Option<Node>,
     depth: usize,
 ) -> Option<KotlinType> {
-    find_function_return_type_with_arity(
-        index,
-        current_url,
-        call_expr,
-        pos,
-        source,
-        root,
-        depth,
-        false,
-    )
+    let mut tracer = Tracer::Noop;
+    let ctx = InferenceContext::new(index, current_url, pos, source, root, depth, &mut tracer);
+    resolve_function_call(ctx, &parse_call_expression(call_expr), false)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn find_function_return_type_with_arity(
-    index: &WorkspaceIndex,
-    current_url: &Url,
-    call_expr: &str,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
+pub(crate) fn resolve_function_call(
+    mut ctx: InferenceContext<'_, '_, '_>,
+    call_info: &CallInfo,
     strict_arity: bool,
 ) -> Option<KotlinType> {
-    if depth > super::MAX_INFERENCE_DEPTH {
+    if ctx.depth > super::MAX_INFERENCE_DEPTH {
         return None;
     }
-    let call_info = parse_call_expression(call_expr);
     let fn_name = call_info.callee;
-
-    let mut tracer = Tracer::Noop;
-    let mut ctx = InferenceContext::new(index, current_url, pos, source, root, depth, &mut tracer);
-
-    if let Some(ctor_type) = find_constructor_return_type(ctx.reborrow(), fn_name, &call_info) {
+    if let Some(ctor_type) = find_constructor_return_type(ctx.reborrow(), fn_name, call_info) {
         return Some(ctor_type);
     }
 
     if let Some(inferred) =
-        find_top_level_function_return_type(ctx.reborrow(), fn_name, &call_info, strict_arity)
+        find_top_level_function_return_type(ctx.reborrow(), fn_name, call_info, strict_arity)
     {
         return Some(inferred);
     }
 
     if let Some(inferred) =
-        find_definition_function_return_type(ctx.reborrow(), fn_name, &call_info, strict_arity)
+        find_definition_function_return_type(ctx.reborrow(), fn_name, call_info, strict_arity)
     {
         return Some(inferred);
     }

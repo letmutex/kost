@@ -16,6 +16,7 @@ mod inference {
     mod destructuring_advanced;
     mod destructuring_lambda_parameter;
     mod expression;
+    mod expression_types;
     mod function;
     mod generic_call;
     mod generic_extension_call;

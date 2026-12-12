@@ -52,14 +52,13 @@ fn try_infer_misparsed_generic_call(
             .node_source
             .get(op_node.end_byte()..node.end_byte())?
             .trim();
-        let is_lhs_nullable = lhs_ty.is_nullable();
-        let non_null_lhs = lhs_ty.make_non_null();
+        let receiver = lhs_ty.navigation_receiver(is_safe);
         let mut resolved = super::member::resolve_member_type_kt_depth_traced(
             ctx.sub_with_pos(call_pos),
-            &non_null_lhs,
+            receiver,
             member_expr,
         )?;
-        if is_safe || is_lhs_nullable {
+        if is_safe {
             resolved = resolved.make_nullable();
         }
         Some(resolved)
@@ -136,50 +135,31 @@ pub fn infer_binary_operator(
         "==" | "!=" | "===" | "!==" | "<" | "<=" | ">" | ">=" | "&&" | "||" => {
             Some(KotlinType::BOOLEAN)
         }
-        ".." | "..<" => Some(infer_range_operator(ctx, left_node, right_node)),
+
         "?:" => infer_elvis_operator(ctx, left_node, right_node),
-        "+" | "-" | "*" | "/" | "%" => infer_arithmetic_operator(ctx, left_node, op, right_node),
+        ".." | "..<" | "+" | "-" | "*" | "/" | "%" => {
+            infer_arithmetic_operator(ctx, left_node, op, right_node)
+        }
         _ => None,
     }
 }
 
-fn infer_range_operator(ctx: &mut AstEvalContext, left_node: Node, right_node: Node) -> KotlinType {
-    let left_ty = infer_expression_node(&mut ctx.sub(), left_node);
-    let right_ty = infer_expression_node(&mut ctx.sub(), right_node);
-    if matches!(
-        left_ty.as_ref().map(KotlinType::unwrap_nullable_ref),
-        Some(KotlinType::Primitive(PrimitiveType::Long))
-    ) || matches!(
-        right_ty.as_ref().map(KotlinType::unwrap_nullable_ref),
-        Some(KotlinType::Primitive(PrimitiveType::Long))
-    ) {
-        return KotlinType::simple_class("LongRange");
-    }
-    if matches!(
-        left_ty.as_ref().map(KotlinType::unwrap_nullable_ref),
-        Some(KotlinType::Primitive(PrimitiveType::Char))
-    ) || matches!(
-        right_ty.as_ref().map(KotlinType::unwrap_nullable_ref),
-        Some(KotlinType::Primitive(PrimitiveType::Char))
-    ) {
-        return KotlinType::simple_class("CharRange");
-    }
-    let left_base = left_ty
-        .as_ref()
-        .and_then(|t| t.base_name().rsplit('.').next())
-        .unwrap_or("");
-    let right_base = right_ty
-        .as_ref()
-        .and_then(|t| t.base_name().rsplit('.').next())
-        .unwrap_or("");
-
-    if left_base == "ULong" || right_base == "ULong" {
-        KotlinType::simple_class("ULongRange")
-    } else if left_base == "UInt" || right_base == "UInt" {
-        KotlinType::simple_class("UIntRange")
-    } else {
-        KotlinType::simple_class("IntRange")
-    }
+fn builtin_range(left: &KotlinType, right: &KotlinType) -> Option<KotlinType> {
+    use PrimitiveType::{Byte, Char, Int, Long, Short};
+    let name = match (left, right) {
+        (KotlinType::Primitive(Byte | Short | Int), KotlinType::Primitive(Byte | Short | Int)) => {
+            "IntRange"
+        }
+        (
+            KotlinType::Primitive(Byte | Short | Int | Long),
+            KotlinType::Primitive(Byte | Short | Int | Long),
+        ) => "LongRange",
+        (KotlinType::Primitive(Char), KotlinType::Primitive(Char)) => "CharRange",
+        _ if left == &KotlinType::UINT && left == right => "UIntRange",
+        _ if left == &KotlinType::ULONG && left == right => "ULongRange",
+        _ => return None,
+    };
+    Some(KotlinType::simple_class(name))
 }
 
 fn infer_elvis_operator(
@@ -221,62 +201,58 @@ fn infer_arithmetic_operator(
     let mut right_sub = ctx.sub();
     let right_ty = infer_expression_node(&mut right_sub, right_node);
 
-    if let Some(res) = infer_builtin_primitive_arithmetic(&left_ty, op, right_ty.as_ref()) {
-        return Some(res);
-    }
-
-    let left_unwrapped = left_ty.unwrap_nullable_ref();
-    if op == "+" && left_unwrapped == &KotlinType::STRING {
-        return Some(KotlinType::STRING);
-    }
-
-    if matches!(
-        left_unwrapped,
-        KotlinType::Primitive(PrimitiveType::Int | PrimitiveType::Long)
-    ) && matches!(right_node.kind(), "integer_literal")
-    {
-        Some(KotlinType::INT)
+    let method_name = match op {
+        ".." => "rangeTo",
+        "..<" => "rangeUntil",
+        "+" => "plus",
+        "-" => "minus",
+        "*" => "times",
+        "/" => "div",
+        "%" => "rem",
+        _ => return None,
+    };
+    let builtin = if matches!(op, ".." | "..<") {
+        // The upper bound may be outside a detached expression's scope.
+        builtin_range(&left_ty, right_ty.as_ref().unwrap_or(&left_ty))
+    } else if op == "+" && left_ty.unwrap_nullable_ref() == &KotlinType::STRING {
+        Some(KotlinType::STRING)
     } else {
-        let method_name = match op {
-            "+" => "plus",
-            "-" => "minus",
-            "*" => "times",
-            "/" => "div",
-            "%" => "rem",
-            _ => "plus",
-        };
-        let right_text = ctx.node_text(right_node)?;
-        let member_call = common::concat_str!(method_name, "(", right_text, ")");
-        let call_info = super::call_parser::CallInfo {
-            callee: method_name,
-            explicit_type_args: Vec::new(),
-            value_args: vec![right_text],
-        };
-        let inferred_args = [right_ty];
-        super::member::resolve_member_call_info_depth_traced(
-            ctx.ctx.sub(),
-            &left_ty,
-            &member_call,
-            &call_info,
-            &inferred_args,
-        )
+        right_ty
+            .as_ref()
+            .and_then(|right| infer_builtin_primitive_arithmetic(&left_ty, right))
+    };
+    if builtin.is_some() {
+        return builtin;
     }
+    let right_text = ctx.node_text(right_node)?;
+    let member_call = common::concat_str!(method_name, "(", right_text, ")");
+    let call_info = super::call_parser::CallInfo {
+        callee: method_name,
+        explicit_type_args: Vec::new(),
+        value_args: vec![right_text],
+    };
+    let inferred_args = [right_ty];
+    super::member::resolve_member_call_info_depth_traced(
+        ctx.ctx.sub(),
+        &left_ty,
+        &member_call,
+        &call_info,
+        &inferred_args,
+    )
 }
 
 fn infer_builtin_primitive_arithmetic(
     left_ty: &KotlinType,
-    op: &str,
-    right_ty: Option<&KotlinType>,
+    right: &KotlinType,
 ) -> Option<KotlinType> {
-    let right = right_ty?;
-    let left_unwrapped = left_ty.unwrap_nullable_ref();
-    let right_unwrapped = right.unwrap_nullable_ref();
-    if op == "+"
-        && (left_unwrapped == &KotlinType::STRING || right_unwrapped == &KotlinType::STRING)
-    {
-        return Some(KotlinType::STRING);
+    if left_ty == &KotlinType::UINT || left_ty == &KotlinType::ULONG {
+        if right == &KotlinType::UINT {
+            return Some(left_ty.clone());
+        }
+        if right == &KotlinType::ULONG {
+            return Some(KotlinType::ULONG);
+        }
     }
-
     let left_prim = PrimitiveType::from_name(left_ty.base_name())?;
     let right_prim = PrimitiveType::from_name(right.base_name())?;
     let widened = super::unify::numeric_widening(left_prim, right_prim)?;
