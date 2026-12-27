@@ -69,8 +69,8 @@ fn scan_line_lengths(
         }
 
         let line_bytes = &source[line_start..actual_end];
-        let line_char_len = std::str::from_utf8(line_bytes)
-            .map_or_else(|_| line_bytes.len(), |s| s.chars().count());
+        let line_char_len =
+            std::str::from_utf8(line_bytes).map_or(line_bytes.len(), |line| line.chars().count());
 
         if line_char_len > max_len && !is_in_excluded_range(line_start, excluded) {
             let trimmed = trim_ascii_start(line_bytes);
