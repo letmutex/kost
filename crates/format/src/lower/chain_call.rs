@@ -81,6 +81,8 @@ pub fn format_elvis_receiver<'a>(
 use super::chain_step::{ChainStep, should_break_scoping_root, should_step_group_with_previous};
 
 pub(crate) struct ChainAnalysis {
+    pub(crate) multiple_calls: bool,
+    pub(crate) keep_last_lambda_in_group: bool,
     pub(crate) has_comments: bool,
     pub(crate) break_scoping_root: bool,
     pub(crate) has_intermediate_lambda: bool,
@@ -106,40 +108,36 @@ pub(crate) fn analyze_chain<'a>(
             c.2.as_ref()
                 .is_some_and(|tl| should_break_scoping_root(receiver, tl, ctx))
         });
-    let lambda_count = steps
+    let preceding = &steps[..total_steps.saturating_sub(1)];
+    let trailing_lambda = steps.last().and_then(|step| step.call?.2);
+    let has_trailing_lambda = trailing_lambda.is_some();
+    let multiple_calls = steps
         .iter()
-        .filter(|s| s.call.as_ref().is_some_and(|c| c.2.is_some()))
-        .count();
-    let any_lambda_multiline = steps.iter().any(|s| {
-        s.call
-            .as_ref()
-            .is_some_and(|c| c.2.is_some_and(super::chain_format::is_lambda_multiline))
-    });
+        .filter(|step| step.call.is_some())
+        .nth(1)
+        .is_some();
+    let mut earlier_lambdas = preceding.iter().filter_map(|step| step.call?.2).peekable();
+    let multiple_lambdas = has_trailing_lambda && earlier_lambdas.peek().is_some();
+    let earlier_multiline = earlier_lambdas.any(super::chain_format::is_lambda_multiline);
+    let keep_last_lambda_in_group = multiple_lambdas
+        && !earlier_multiline
+        && !trailing_lambda.is_some_and(super::chain_format::is_lambda_multiline);
     let has_intermediate_lambda = break_scoping_root
-        || (total_steps > 1
-            && ((lambda_count > 1
-                && (ctx.style.preset != crate::options::StylePreset::Kotlinlang
-                    || any_lambda_multiline)
-                && steps
-                    .last()
-                    .is_some_and(|s| s.call.as_ref().is_some_and(|c| c.2.is_some())))
-                || steps[..total_steps - 1].iter().any(|s| {
-                    s.call
-                        .as_ref()
-                        .is_some_and(|c| c.2.is_some_and(super::chain_format::is_lambda_multiline))
-                })));
+        || earlier_multiline
+        || (multiple_lambdas
+            && (ctx.style.preset != crate::options::StylePreset::Kotlinlang
+                || !keep_last_lambda_in_group));
     let has_intermediate_break = has_intermediate_lambda
-        || steps[..total_steps.saturating_sub(1)].iter().any(|s| {
+        || preceding.iter().any(|s| {
             !s.comments.is_empty()
                 || s.call
                     .as_ref()
                     .is_some_and(|c| c.1.is_some_and(|va| ctx.node_text(&va).contains('\n')))
         });
-    let has_trailing_lambda = steps
-        .last()
-        .is_some_and(|s| s.call.as_ref().is_some_and(|c| c.2.is_some()));
 
     ChainAnalysis {
+        multiple_calls,
+        keep_last_lambda_in_group,
         has_comments,
         break_scoping_root,
         has_intermediate_lambda,
@@ -157,13 +155,10 @@ pub(crate) fn should_prefix_continue<'a>(
     prev_is_call: bool,
     prev_is_super_or_this: bool,
     prev_op: Option<&str>,
-    has_trailing_lambda: bool,
-    has_intermediate_break: bool,
+    analysis: &ChainAnalysis,
     ctx: &LowerContext<'a, '_>,
 ) -> bool {
     let total_steps = steps.len();
-    let total_calls = steps.iter().filter(|s| s.call.is_some()).count();
-    let has_comments = steps.iter().any(|s| !s.comments.is_empty());
     let curr_target_name = step.lead_op.as_ref().map(|(_, _, t)| ctx.node_text(t));
     let curr_op = step.lead_op.as_ref().map(|(o, _, _)| *o);
     let curr_has_call = step.call.is_some();
@@ -184,12 +179,16 @@ pub(crate) fn should_prefix_continue<'a>(
     if !step.comments.is_empty() {
         return false;
     }
-    if total_steps == 1 && has_trailing_lambda && !has_intermediate_break {
+    if total_steps == 1 && analysis.has_trailing_lambda && !analysis.has_intermediate_break {
         let recv_len = prev_name.map(|n| n.len()).unwrap_or(0);
         let target_len = curr_target_name.map(|n| n.len()).unwrap_or(0);
         return recv_len + 1 + target_len + 2 <= ctx.options.max_width;
     }
-    if total_calls <= 1 && has_trailing_lambda && !has_intermediate_break && !prev_is_call {
+    if !analysis.multiple_calls
+        && analysis.has_trailing_lambda
+        && !analysis.has_intermediate_break
+        && !prev_is_call
+    {
         return true;
     }
     if total_steps == 1
@@ -205,7 +204,7 @@ pub(crate) fn should_prefix_continue<'a>(
     {
         return true;
     }
-    if total_steps == 1 && !curr_has_call && !has_comments {
+    if total_steps == 1 && !curr_has_call && !analysis.has_comments {
         return true;
     }
     should_step_group_with_previous(

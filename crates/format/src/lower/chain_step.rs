@@ -167,7 +167,7 @@ pub(crate) enum PostOp<'a> {
 }
 
 pub(crate) fn assemble_chain_steps<'a>(segments: Vec<SpineSegment<'a>>) -> Vec<ChainStep<'a>> {
-    let mut steps = Vec::new();
+    let mut steps = Vec::with_capacity(segments.len().div_ceil(2));
     let mut current_step = ChainStep::default();
 
     for seg in segments {

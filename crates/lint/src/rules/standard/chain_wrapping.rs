@@ -34,7 +34,8 @@ impl AstRule for ChainWrapping {
         let is_trailing = matches!(
             spaces_after(node, source),
             WhitespaceAfter::EndOfLine { .. }
-        ) || is_followed_by_newline_and_operand(node, parent);
+        ) || (parent.end_position().row > node.start_position().row
+            && is_followed_by_newline_and_operand(node, parent));
 
         if is_trailing {
             let operator_text = node.utf8_text(source).unwrap_or(node.kind());

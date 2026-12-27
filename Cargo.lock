@@ -770,6 +770,7 @@ dependencies = [
  "cli",
  "common",
  "indexmap",
+ "memchr",
  "rayon",
  "regex",
  "serde",

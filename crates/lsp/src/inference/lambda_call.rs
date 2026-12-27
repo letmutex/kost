@@ -3,6 +3,7 @@ use tower_lsp::lsp_types::{SymbolKind, Url};
 use tree_sitter::Node;
 
 use super::context::InferenceContext;
+use super::lambda_call_candidate::HigherOrderArguments;
 pub use super::lambda_call_candidate::{
     solve_decl_higher_order_call, solve_sig_info_higher_order_call,
 };
@@ -133,10 +134,13 @@ pub(crate) fn resolve_higher_order_call_node(
 
     let dispatch = HigherOrderDispatch {
         callee: target.callee,
-        explicit_type_args: &explicit_type_args,
-        lambda_ret: lambda_ret.as_ref(),
-        arg_idx: target.arg_idx,
-        is_trailing,
+        args: HigherOrderArguments {
+            depth: ctx.depth,
+            explicit_type_args: &explicit_type_args,
+            lambda_ret: lambda_ret.as_ref(),
+            arg_idx: target.arg_idx,
+            is_trailing,
+        },
         extensions_only: target.extensions_only,
     };
     dispatch_higher_order_call(&ctx, receiver_type, &dispatch)
@@ -144,10 +148,7 @@ pub(crate) fn resolve_higher_order_call_node(
 
 struct HigherOrderDispatch<'a> {
     callee: &'a str,
-    explicit_type_args: &'a [KotlinType],
-    lambda_ret: Option<&'a KotlinType>,
-    arg_idx: usize,
-    is_trailing: bool,
+    args: HigherOrderArguments<'a>,
     extensions_only: bool,
 }
 
@@ -221,16 +222,12 @@ fn resolve_container_higher_order(
             if candidate.sig_info.receiver.is_some() {
                 continue;
             }
-            if let Some(res) = solve_decl_higher_order_call(
+            if let Some(res) = dispatch.args.solve_decl(
                 index,
                 decl,
                 url.as_ref(),
                 &candidate.sig_info,
                 Some(receiver_type),
-                dispatch.explicit_type_args,
-                dispatch.lambda_ret,
-                dispatch.arg_idx,
-                dispatch.is_trailing,
             ) {
                 return Some(res);
             }
@@ -255,16 +252,12 @@ fn resolve_member_higher_order(
     for candidate in
         collect_ranked_extension_candidates(index, current_url, receiver_type, dispatch.callee)
     {
-        if let Some(res) = solve_decl_higher_order_call(
+        if let Some(res) = dispatch.args.solve_decl(
             index,
             candidate.decl,
             candidate.url,
             &candidate.sig_info,
             Some(receiver_type),
-            dispatch.explicit_type_args,
-            dispatch.lambda_ret,
-            dispatch.arg_idx,
-            dispatch.is_trailing,
         ) {
             return Some(res);
         }
@@ -273,16 +266,13 @@ fn resolve_member_higher_order(
     if let Some(builtin_sig) = super::scope_lambda::get_builtin_scope_function(dispatch.callee)
         && let Some(sig_info) = SignatureInfo::parse(builtin_sig)
     {
-        return solve_sig_info_higher_order_call(
+        return dispatch.args.solve(
             index,
             current_url,
             &sig_info,
             Some(receiver_type),
-            dispatch.explicit_type_args,
-            dispatch.lambda_ret,
-            dispatch.arg_idx,
             false,
-            dispatch.is_trailing,
+            || None,
         );
     }
     None
@@ -301,16 +291,12 @@ fn resolve_toplevel_higher_order(
             {
                 let candidate = TypedCandidate::new(decl);
                 if candidate.sig_info.receiver.is_none()
-                    && let Some(res) = solve_decl_higher_order_call(
+                    && let Some(res) = dispatch.args.solve_decl(
                         index,
                         decl,
                         url.as_ref(),
                         &candidate.sig_info,
                         None,
-                        dispatch.explicit_type_args,
-                        dispatch.lambda_ret,
-                        dispatch.arg_idx,
-                        dispatch.is_trailing,
                     )
                 {
                     return Some(res);
@@ -323,17 +309,9 @@ fn resolve_toplevel_higher_order(
         && let Some(sig_info) = SignatureInfo::parse(builtin_sig)
         && sig_info.receiver.is_none()
     {
-        return solve_sig_info_higher_order_call(
-            index,
-            current_url,
-            &sig_info,
-            None,
-            dispatch.explicit_type_args,
-            dispatch.lambda_ret,
-            dispatch.arg_idx,
-            false,
-            dispatch.is_trailing,
-        );
+        return dispatch
+            .args
+            .solve(index, current_url, &sig_info, None, false, || None);
     }
     None
 }

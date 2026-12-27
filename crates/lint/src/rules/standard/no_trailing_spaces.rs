@@ -1,5 +1,6 @@
 //! Built-in AST rule forbidding trailing whitespace (Ktlint rule 41).
 
+use super::lines::{exclusion_check, source_lines};
 use crate::context::LintCtx;
 use crate::rule::AstRule;
 use crate::types::TextRange;
@@ -36,57 +37,18 @@ impl AstRule for NoTrailingSpaces {
     }
 }
 
-fn is_in_excluded_range(offset: usize, excluded: &[(usize, usize)]) -> bool {
-    match excluded.binary_search_by_key(&offset, |&(start, _)| start) {
-        Ok(_) => true,
-        Err(index) => index > 0 && offset < excluded[index - 1].1,
-    }
-}
-
 fn scan_trailing_spaces(source: &[u8], excluded: &[(usize, usize)], ctx: &mut LintCtx) {
-    let mut line_number: u32 = 1;
-    let mut line_start_byte: usize = 0;
-    let total_len = source.len();
-
-    while line_start_byte < total_len {
-        let mut line_end_byte = line_start_byte;
-        while line_end_byte < total_len && source[line_end_byte] != b'\n' {
-            line_end_byte += 1;
+    let mut is_excluded = exclusion_check(excluded);
+    for (number, offset, line) in source_lines(source) {
+        let mut start = line.len();
+        while start > 0 && matches!(line[start - 1], b' ' | b'\t') {
+            start -= 1;
         }
-
-        let mut content_end = line_end_byte;
-        if content_end > line_start_byte && source[content_end - 1] == b'\r' {
-            content_end -= 1;
+        if start < line.len() && !is_excluded(offset + start) {
+            ctx.report_range(
+                TextRange::new(number, (start + 1) as u32, number, (line.len() + 1) as u32),
+                "Trailing space(s)",
+            );
         }
-
-        if content_end > line_start_byte {
-            let mut trailing_start = content_end;
-            while trailing_start > line_start_byte
-                && (source[trailing_start - 1] == b' ' || source[trailing_start - 1] == b'\t')
-            {
-                trailing_start -= 1;
-            }
-
-            if trailing_start < content_end && !is_in_excluded_range(trailing_start, excluded) {
-                let start_column = (trailing_start - line_start_byte + 1) as u32;
-                let end_column = (content_end - line_start_byte + 1) as u32;
-                ctx.report_range(
-                    TextRange {
-                        start_line: line_number,
-                        start_col: start_column,
-                        end_line: line_number,
-                        end_col: end_column,
-                    },
-                    "Trailing space(s)",
-                );
-            }
-        }
-
-        line_start_byte = if line_end_byte < total_len {
-            line_end_byte + 1
-        } else {
-            total_len
-        };
-        line_number += 1;
     }
 }

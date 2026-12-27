@@ -151,6 +151,12 @@ impl WorkspaceIndex {
     }
 
     pub fn index_source(&mut self, url: Url, source: &str) {
+        // A save often repeats the last change. Keep the existing declaration order.
+        if self.sources.get(&url).is_some_and(|text| text == source)
+            && self.files.contains_key(&url)
+        {
+            return;
+        }
         if let Some(symbols) = parse_file_symbols(&mut self.parser, source) {
             self.insert_file_symbols(url.clone(), symbols);
         }
@@ -167,6 +173,7 @@ impl WorkspaceIndex {
             for k in fs.type_aliases.keys() {
                 self.type_aliases.remove(k);
             }
+            let mut has_top_level = false;
             for decl in &fs.declarations {
                 if let Some(list) = self.name_to_decls.get_mut(&decl.name) {
                     list.retain(|(u, _)| u.as_ref() != url);
@@ -176,9 +183,13 @@ impl WorkspaceIndex {
                 }
                 if let Some(ref container) = decl.container_name {
                     remove_container_variants(&mut self.container_to_decls, container, pkg, url);
+                } else if !decl.is_private {
+                    has_top_level = true;
                 }
             }
-            self.top_level_decls.retain(|(u, _)| u.as_ref() != url);
+            if has_top_level {
+                self.top_level_decls.retain(|(u, _)| u.as_ref() != url);
+            }
         }
     }
 

@@ -7,6 +7,7 @@ mod references {
     mod filter;
     mod generic_overload;
     mod hierarchy_and_scope;
+    mod lambda_return;
     mod lexical_shadowing;
     mod named_argument;
     mod overload;

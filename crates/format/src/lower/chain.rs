@@ -41,7 +41,7 @@ fn lower_step_call_and_post_ops<'a>(
         steps,
         receiver,
         state.in_prefix,
-        analysis.break_scoping_root,
+        analysis,
         is_on_rhs,
         &mut state.last_call,
         ctx,
@@ -84,8 +84,7 @@ fn format_single_chain_step<'a>(
             state.prev_is_call,
             state.prev_is_super_or_this,
             state.prev_op,
-            analysis.has_trailing_lambda,
-            analysis.has_intermediate_break,
+            analysis,
             ctx,
         )
     {

@@ -325,9 +325,11 @@ static bool scan_multiline_comment(TSLexer *lexer) {
   }
 }
 
-static bool scan_whitespace_and_comments(TSLexer *lexer) {
-  while (iswspace(lexer->lookahead)) skip(lexer);
-  return true;
+// The scanner checks whitespace on nearly every token. Keep wide-character
+// classification for non-ASCII input, including locale-specific whitespace.
+static inline bool is_space(int32_t c) {
+  if (c < 128) return c == ' ' || (c >= '\t' && c <= '\r');
+  return iswspace(c);
 }
 
 // Test for any identifier character other than the first character.
@@ -366,7 +368,7 @@ static bool check_word(TSLexer *lexer, const char *word, unsigned len) {
 // Returns false if a bare '/' is encountered (not a comment), true otherwise.
 static bool skip_whitespace_and_comments(TSLexer *lexer) {
   for (;;) {
-    while (iswspace(lexer->lookahead)) skip(lexer);
+    while (is_space(lexer->lookahead)) skip(lexer);
     if (lexer->lookahead != '/') return true;
     skip(lexer);
     if (lexer->lookahead == '/') {
@@ -523,7 +525,7 @@ static bool check_annotation_then_constructor(TSLexer *lexer) {
       }
     }
     // Skip whitespace and newlines between annotations or before constructor
-    while (iswspace(lexer->lookahead)) skip(lexer);
+    while (is_space(lexer->lookahead)) skip(lexer);
   }
   // Allow an optional visibility modifier before 'constructor'
   if (is_word_char(lexer->lookahead) && lexer->lookahead != 'c') {
@@ -622,7 +624,7 @@ static bool scan_automatic_semicolon(TSLexer *lexer, const bool *valid_symbols, 
       return true;
     }
 
-    if (!iswspace(lexer->lookahead)) break;
+    if (!is_space(lexer->lookahead)) break;
 
     if (lexer->lookahead == '\n') {
       skip(lexer);
@@ -644,10 +646,6 @@ static bool scan_automatic_semicolon(TSLexer *lexer, const bool *valid_symbols, 
 
   if (had_newline) *had_newline = !sameline;
 
-  // Skip whitespace and comments
-  if (!scan_whitespace_and_comments(lexer))
-    return false;
-
   if (sameline) {
     switch (lexer->lookahead) {
       // Insert imaginary semicolon before an 'import' but not in front
@@ -665,6 +663,9 @@ static bool scan_automatic_semicolon(TSLexer *lexer, const bool *valid_symbols, 
         return false;
     }
   }
+
+  // The same-line loop already consumed all whitespace up to the newline.
+  while (is_space(lexer->lookahead)) skip(lexer);
 
   switch (lexer->lookahead) {
       case ',':
@@ -1050,7 +1051,7 @@ static bool scan_import_dot(TSLexer *lexer) {
 
   // Peek ahead: skip horizontal whitespace, check for newline
   bool found_newline = false;
-  while (iswspace(lexer->lookahead)) {
+  while (is_space(lexer->lookahead)) {
     if (lexer->lookahead == '\n' || lexer->lookahead == '\r') {
       found_newline = true;
     }
@@ -1189,7 +1190,7 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
   // Match 'constructor' keyword for primary constructors when on the same line
   // (the cross-newline case is handled inside scan_automatic_semicolon)
   if (valid_symbols[PRIMARY_CONSTRUCTOR_KEYWORD] && !valid_symbols[STRING_CONTENT]) {
-    while (iswspace(lexer->lookahead)) skip(lexer);
+    while (is_space(lexer->lookahead)) skip(lexer);
     if (lexer->lookahead == 'c') {
       const char *kw = "constructor";
       bool matched = true;
@@ -1213,7 +1214,7 @@ bool tree_sitter_kotlin_external_scanner_scan(void *payload, TSLexer *lexer, con
 
   // a string might follow after some whitespace, so we can't lookahead
   // until we get rid of it
-  while (iswspace(lexer->lookahead)) skip(lexer);
+  while (is_space(lexer->lookahead)) skip(lexer);
 
   if (valid_symbols[STRING_START] && scan_string_start(lexer, payload)) {
     lexer->result_symbol = STRING_START;
