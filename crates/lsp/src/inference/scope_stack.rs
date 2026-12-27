@@ -102,78 +102,83 @@ fn resolve_qualified_scope_type(
     Some(qualify_type(index, current_url, &parsed))
 }
 
-fn push_enclosing_receiver<'a>(
-    ctx: &mut ScopeContext<'a>,
-    index: &'a WorkspaceIndex,
-    current_url: &'a Url,
-    curr: Node<'a>,
+fn enclosing_receiver(
+    index: &WorkspaceIndex,
+    current_url: &Url,
+    node: Node,
     pos: Position,
     source: &str,
-    root: Node<'a>,
+    root: Node,
     depth: usize,
-) {
-    let kind = curr.kind();
-    if kind == "lambda_literal" {
-        if curr.start_position() >= crate::position::position_to_point(pos) {
-            return;
-        }
-        let lambda_pos = crate::position::point_to_position(curr.start_position());
-        if let Some((
-            KotlinType::Function {
-                receiver: Some(rec),
-                ..
-            },
-            label,
-        )) = resolve_enclosing_lambda_type(
-            index,
-            current_url,
-            curr,
-            lambda_pos,
-            source,
-            Some(root),
-            depth + 1,
-        ) {
-            ctx.push_receiver(
-                *rec,
-                ScopeReceiverKind::LambdaReceiver,
+) -> Option<ScopeReceiver> {
+    let (type_ref, kind, label) = match node.kind() {
+        "lambda_literal" => {
+            if node.start_position() >= crate::position::position_to_point(pos) {
+                return None;
+            }
+            let lambda_pos = crate::position::point_to_position(node.start_position());
+            let (
+                KotlinType::Function {
+                    receiver: Some(receiver),
+                    ..
+                },
                 label,
-                curr.start_byte(),
-            );
+            ) = resolve_enclosing_lambda_type(
+                index,
+                current_url,
+                node,
+                lambda_pos,
+                source,
+                Some(root),
+                depth + 1,
+            )?
+            else {
+                return None;
+            };
+            (*receiver, ScopeReceiverKind::LambdaReceiver, label)
         }
-    } else if kind == "function_declaration" {
-        if let Some(ext_rec) =
-            crate::syntax::ast_util::find_enclosing_extension_receiver(curr, source)
-            && let Some(qualified) = resolve_qualified_scope_type(index, current_url, &ext_rec)
-        {
-            let fn_name = extract_identifier_text(&curr, source).map(SmolStr::new);
-            ctx.push_receiver(
-                qualified,
-                ScopeReceiverKind::ExtensionFunction,
-                fn_name,
-                curr.start_byte(),
-            );
+        "function_declaration" => {
+            let receiver =
+                crate::syntax::ast_util::find_enclosing_extension_receiver(node, source)?;
+            let qualified = resolve_qualified_scope_type(index, current_url, &receiver)?;
+            let name = extract_identifier_text(&node, source).map(SmolStr::new);
+            (qualified, ScopeReceiverKind::ExtensionFunction, name)
         }
-    } else if matches!(
-        kind,
-        "class_declaration" | "object_declaration" | "companion_object"
-    ) {
-        let class_name =
-            extract_identifier_text(&curr, source).unwrap_or(if kind == "companion_object" {
-                "Companion"
-            } else {
-                ""
-            });
-        if !class_name.is_empty()
-            && let Some(qualified) = resolve_qualified_scope_type(index, current_url, class_name)
-        {
-            ctx.push_receiver(
+        kind @ ("class_declaration" | "object_declaration" | "companion_object") => {
+            let name = extract_identifier_text(&node, source)
+                .or_else(|| (kind == "companion_object").then_some("Companion"))
+                .filter(|name| !name.is_empty())?;
+            let qualified = resolve_qualified_scope_type(index, current_url, name)?;
+            (
                 qualified,
                 ScopeReceiverKind::ClassBody,
-                Some(SmolStr::new(class_name)),
-                curr.start_byte(),
-            );
+                Some(SmolStr::new(name)),
+            )
         }
-    }
+        _ => return None,
+    };
+    Some(ScopeReceiver {
+        type_ref,
+        kind,
+        label,
+        node_start_byte: node.start_byte(),
+    })
+}
+
+/// Walk from the innermost scope outwards. Resolving a lambda may itself
+/// need outer receivers, so only evaluate the scopes the caller consumes.
+pub(super) fn enclosing_receivers(
+    index: &WorkspaceIndex,
+    current_url: &Url,
+    pos: Position,
+    source: &str,
+    root: Node,
+    depth: usize,
+) -> impl Iterator<Item = ScopeReceiver> {
+    let target = find_node_at_position(root, pos);
+    std::iter::successors(target, |node| node.parent()).filter_map(move |node| {
+        enclosing_receiver(index, current_url, node, pos, source, root, depth)
+    })
 }
 
 pub fn build_scope_context<'a>(
@@ -184,19 +189,25 @@ pub fn build_scope_context<'a>(
     root: Node<'a>,
     depth: usize,
 ) -> ScopeContext<'a> {
-    let mut ctx = ScopeContext::new(index, current_url);
-    let target = match find_node_at_position(root, pos) {
-        Some(node) => node,
-        None => return ctx,
-    };
-
-    let mut current = Some(target);
-    while let Some(curr) = current {
-        push_enclosing_receiver(&mut ctx, index, current_url, curr, pos, source, root, depth);
-        current = curr.parent();
+    ScopeContext {
+        index,
+        current_url,
+        receivers: enclosing_receivers(index, current_url, pos, source, root, depth).collect(),
     }
+}
 
-    ctx
+pub(super) fn implicit_receivers(
+    index: &WorkspaceIndex,
+    current_url: &Url,
+    pos: Position,
+    source: &str,
+    root: Option<Node>,
+    depth: usize,
+) -> impl Iterator<Item = KotlinType> {
+    root.filter(|_| depth <= super::MAX_INFERENCE_DEPTH)
+        .into_iter()
+        .flat_map(move |root| enclosing_receivers(index, current_url, pos, source, root, depth))
+        .map(|receiver| receiver.type_ref)
 }
 
 pub fn collect_implicit_receivers(
@@ -207,18 +218,7 @@ pub fn collect_implicit_receivers(
     root: Option<Node>,
     depth: usize,
 ) -> Vec<KotlinType> {
-    if depth > super::MAX_INFERENCE_DEPTH {
-        return Vec::new();
-    }
-    let Some(root_node) = root else {
-        return Vec::new();
-    };
-    let scope_ctx = build_scope_context(index, current_url, pos, source, root_node, depth);
-    scope_ctx
-        .receivers
-        .into_iter()
-        .map(|r| r.type_ref)
-        .collect()
+    implicit_receivers(index, current_url, pos, source, root, depth).collect()
 }
 
 pub(crate) fn eval_function_expr_with_scope(

@@ -82,9 +82,20 @@ pub(crate) fn resolve_named_symbol_receiver_with_companion(
         return Some(local_type);
     }
 
-    let enclosing_classes = super::scope_function::collect_visible_containers_depth(
-        ctx.index, ctx.root, ctx.pos, ctx.source, ctx.depth,
-    );
+    // Only members need a scope check. Resolving enclosing lambdas for an
+    // unknown or top-level name can recursively repeat argument inference.
+    let has_members = ctx.index.name_to_decls.get(clean).is_some_and(|decls| {
+        decls.iter().any(|(url, decl)| {
+            decl.container_name.is_some() && (!decl.is_private || url.as_ref() == ctx.current_url)
+        })
+    });
+    let enclosing_classes = if has_members {
+        super::scope_function::collect_visible_containers_depth(
+            ctx.index, ctx.root, ctx.pos, ctx.source, ctx.depth,
+        )
+    } else {
+        Default::default()
+    };
     let is_visible = |url: &Url, decl: &DeclarationItem| {
         if decl.is_private && url != ctx.current_url {
             return false;

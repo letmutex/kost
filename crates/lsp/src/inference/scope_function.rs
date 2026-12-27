@@ -28,12 +28,18 @@ pub fn resolve_scope_keyword_receiver(
         return resolve_this_keyword(index, current_url, target, pos, source, root, depth);
     }
     if let Some(label) = clean.strip_prefix("this@") {
-        if let Some(r) = root {
-            let ctx =
-                super::scope_stack::build_scope_context(index, current_url, pos, source, r, depth);
-            if let Some(this_ty) = ctx.find_this_by_label(label.trim()) {
-                return Some(this_ty.clone());
-            }
+        if let Some(root) = root
+            && let Some(receiver) = super::scope_stack::enclosing_receivers(
+                index,
+                current_url,
+                pos,
+                source,
+                root,
+                depth,
+            )
+            .find(|receiver| receiver.label.as_deref() == Some(label.trim()))
+        {
+            return Some(receiver.type_ref);
         }
         let full = resolve_full_type_name(index, current_url, label.trim());
         return super::types::parse_type_signature(&full);
@@ -219,12 +225,12 @@ fn resolve_this_keyword(
     root: Option<Node>,
     depth: usize,
 ) -> Option<KotlinType> {
-    if let Some(r) = root {
-        let ctx =
-            super::scope_stack::build_scope_context(index, current_url, pos, source, r, depth);
-        if let Some(this_ty) = ctx.current_this() {
-            return Some(this_ty.clone());
-        }
+    if let Some(root) = root
+        && let Some(receiver) =
+            super::scope_stack::enclosing_receivers(index, current_url, pos, source, root, depth)
+                .next()
+    {
+        return Some(receiver.type_ref);
     }
     if let Some(ext_rec) = crate::syntax::ast_util::find_enclosing_extension_receiver(t, source) {
         let full = resolve_full_type_name(index, current_url, &ext_rec);

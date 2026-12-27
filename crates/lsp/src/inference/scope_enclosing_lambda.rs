@@ -128,7 +128,7 @@ pub(crate) fn resolve_toplevel_lambda_type(
     if let Some(res) = ctx.find_in_declarations_or_builtin(callee_name, true, &[], false) {
         return Some(res);
     }
-    for implicit_rec in super::scope_stack::collect_implicit_receivers(
+    for implicit_rec in super::scope_stack::implicit_receivers(
         ctx.index,
         ctx.current_url,
         ctx.pos,

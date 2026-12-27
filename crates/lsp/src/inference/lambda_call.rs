@@ -167,7 +167,7 @@ fn dispatch_higher_order_call(
         extensions_only: false,
         ..*dispatch
     };
-    for implicit_rec in super::scope_stack::collect_implicit_receivers(
+    for implicit_rec in super::scope_stack::implicit_receivers(
         ctx.index,
         ctx.current_url,
         ctx.pos,
