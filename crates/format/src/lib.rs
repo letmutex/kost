@@ -44,7 +44,11 @@ pub fn format_file(
     // 2. Normalize input to '\n' to ensure consistent AST offsets and column measuring
     let has_crlf = clean_source.contains("\r\n");
     let normalized = if has_crlf {
-        std::borrow::Cow::Owned(clean_source.replace("\r\n", "\n"))
+        let mut normalized = clean_source.replace("\r\n", "\n");
+        if normalized.contains('\r') {
+            normalized = normalized.replace('\r', "\n");
+        }
+        std::borrow::Cow::Owned(normalized)
     } else if clean_source.contains('\r') {
         std::borrow::Cow::Owned(clean_source.replace('\r', "\n"))
     } else {

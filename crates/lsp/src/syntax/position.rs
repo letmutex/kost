@@ -19,6 +19,18 @@ pub fn node_to_range(node: &Node) -> Range {
     }
 }
 
+/// Convert tree-sitter byte columns to UTF-16 for an outgoing LSP range.
+pub fn node_to_utf16_range(node: Node, source: &str) -> Range {
+    let position = |point: Point, offset: usize| {
+        let prefix = &source[offset - point.column..offset];
+        Position::new(point.row as u32, prefix.encode_utf16().count() as u32)
+    };
+    Range::new(
+        position(node.start_position(), node.start_byte()),
+        position(node.end_position(), node.end_byte()),
+    )
+}
+
 /// Convert LSP Position to tree-sitter Point
 pub fn position_to_point(pos: Position) -> Point {
     Point {

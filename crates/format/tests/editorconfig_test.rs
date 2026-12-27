@@ -3,6 +3,18 @@ use format::options::{FormattingOptions, StylePreset};
 use format::{Formatter, format_file};
 
 #[test]
+fn mixed_crlf_and_cr_are_normalized_to_configured_lf() {
+    let mut config = ResolvedEditorConfig::new();
+    config.end_of_line = Some(EndOfLine::Lf);
+    let options = FormattingOptions::from_editorconfig(StylePreset::Kotlinlang, &config);
+    let code = "fun main() {\r\n    // comment\r    println(1)\r\n}\r\n";
+    assert_eq!(
+        format::format(code, &options).unwrap(),
+        "fun main() {\n    // comment\n    println(1)\n}\n"
+    );
+}
+
+#[test]
 fn format_respects_editorconfig_indent_size() {
     let mut config = ResolvedEditorConfig::new();
     config.indent_size = Some(2);
