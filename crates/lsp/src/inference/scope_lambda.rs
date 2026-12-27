@@ -1,6 +1,7 @@
 use tower_lsp::lsp_types::{Position, Url};
 use tree_sitter::Node;
 
+use super::context::InferenceContext;
 use super::expression::infer_receiver_type_depth;
 pub use super::lambda_call_solve::get_builtin_scope_function;
 use super::lambda_call_solve::resolve_fallback_type_param;
@@ -35,20 +36,23 @@ pub(crate) struct LambdaSolveCtx<'a> {
 }
 
 impl<'a> LambdaSolveCtx<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        index: &'a WorkspaceIndex,
-        current_url: &'a Url,
+        ctx: InferenceContext<'a, '_, '_>,
         receiver_type: Option<&'a KotlinType>,
         explicit_type_args: &'a [KotlinType],
         value_args: &[&str],
         arg_idx: usize,
         is_trailing: bool,
-        pos: Position,
-        source: &'a str,
-        root: Option<Node<'a>>,
-        depth: usize,
     ) -> Self {
+        let InferenceContext {
+            index,
+            current_url,
+            pos,
+            source,
+            root,
+            depth,
+            ..
+        } = ctx;
         let parsed_args: Vec<_> = value_args.iter().map(|a| parse_call_arg(a)).collect();
         let inferred_arg_types = parsed_args
             .iter()

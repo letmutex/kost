@@ -2,9 +2,10 @@ use tower_lsp::lsp_types::{SymbolKind, Url};
 use tree_sitter::Node;
 
 use super::candidate::{get_call_expression_for_callee, iter_overload_declarations};
-use super::conformance::{is_functional_type_name, is_type_conforming};
+use super::conformance::{is_functional_type_name, is_type_conforming, matches_unit_lambda};
 use super::target::ReferenceTarget;
 use crate::indexer::WorkspaceIndex;
+use crate::inference::types::KotlinType;
 use crate::syntax::ast_call_view::AstCallView;
 use crate::syntax::signature::raw::RawSignatureParam;
 
@@ -74,10 +75,10 @@ pub fn verify_call_overload_signature(
     verify_call_arguments(&ctx, &view, &sig_params, arg_count)
 }
 
-fn collect_call_arguments<'a>(
+fn call_arguments<'a>(
     view: &AstCallView<'a>,
     source: &'a str,
-) -> Vec<(Option<Node<'a>>, Option<&'a str>)> {
+) -> impl Iterator<Item = (Option<Node<'a>>, Option<&'a str>)> {
     view.value_arguments
         .iter()
         .map(|&arg| {
@@ -90,7 +91,6 @@ fn collect_call_arguments<'a>(
             view.trailing_lambda
                 .map(|t| (AstCallView::unwrap_lambda(t).or(Some(t)), None)),
         )
-        .collect()
 }
 
 fn verify_call_arguments(
@@ -169,6 +169,17 @@ fn verify_single_arg(
     let Some(arg_expr) = arg_expr_opt else {
         return true;
     };
+    let tp_names: Vec<&str> = ctx.type_params.iter().map(|s| s.as_str()).collect();
+    if matches_unit_lambda(
+        ctx.index,
+        ctx.cand_url,
+        arg_expr,
+        ctx.source,
+        &param.type_name,
+        &tp_names,
+    ) {
+        return true;
+    }
     let Some(arg_type) = crate::inference::infer_node_type(
         ctx.index,
         ctx.cand_url,
@@ -178,7 +189,6 @@ fn verify_single_arg(
     ) else {
         return true;
     };
-    let tp_names: Vec<&str> = ctx.type_params.iter().map(|s| s.as_str()).collect();
     if !is_type_conforming(
         ctx.index,
         ctx.cand_url,
@@ -196,9 +206,7 @@ fn verify_single_arg(
         ) {
             return false;
         }
-        if crate::inference::types::KotlinType::parse(&param.type_name)
-            .is_some_and(|p| p.is_primitive())
-        {
+        if KotlinType::parse(&param.type_name).is_some_and(|p| p.is_primitive()) {
             return false;
         }
     }
@@ -244,7 +252,7 @@ fn is_alternative_overload_better_match(
     ctx: &CallContext<'_>,
     named_opt: Option<&str>,
     arg_idx: usize,
-    arg_type: &crate::inference::types::KotlinType,
+    arg_type: &KotlinType,
     arg_count: usize,
     is_trailing_lambda: bool,
 ) -> bool {
@@ -285,59 +293,53 @@ fn has_better_exact_arity_overload(
     view: &AstCallView<'_>,
     arg_count: usize,
 ) -> bool {
-    let candidate_decls: Vec<_> = iter_overload_declarations(ctx.index, ctx.target, ctx.cand_url)
-        .filter_map(|decl| {
-            let sig = decl.signature.as_ref()?;
-            let params = crate::syntax::signature::params::parse_signature_params(sig);
-            if params.len() == arg_count && params.iter().all(|param| !param.has_default) {
-                let type_params =
-                    crate::syntax::signature::type_params::parse_signature_type_params(sig);
-                let tp_names: Vec<smol_str::SmolStr> =
-                    type_params.into_iter().map(|p| p.name).collect();
-                Some((params, tp_names))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let mut candidate_decls: Vec<_> =
+        iter_overload_declarations(ctx.index, ctx.target, ctx.cand_url)
+            .filter_map(|decl| {
+                let sig = decl.signature.as_ref()?;
+                let params = crate::syntax::signature::params::parse_signature_params(sig);
+                if params.len() == arg_count && params.iter().all(|param| !param.has_default) {
+                    let type_params =
+                        crate::syntax::signature::type_params::parse_signature_type_params(sig);
+                    let tp_names: Vec<smol_str::SmolStr> =
+                        type_params.into_iter().map(|p| p.name).collect();
+                    Some((params, tp_names))
+                } else {
+                    None
+                }
+            })
+            .collect();
 
     if candidate_decls.is_empty() {
         return false;
     }
-
-    let args = collect_call_arguments(view, ctx.source);
-    let arg_types: Vec<_> = args
-        .into_iter()
-        .map(|(expr, named)| {
-            let ty = expr.and_then(|n| {
-                crate::inference::infer_node_type(
-                    ctx.index,
-                    ctx.cand_url,
-                    n,
-                    ctx.source,
-                    ctx.file_root,
-                )
-            });
-            (ty, named)
-        })
-        .collect();
-
-    candidate_decls.into_iter().any(|(params, tp_names)| {
-        let tp_strs: Vec<&str> = tp_names.iter().map(|s| s.as_str()).collect();
-        arg_types
-            .iter()
-            .enumerate()
-            .all(|(idx, (arg_type, named))| {
-                let Some(arg_type) = arg_type else {
-                    return false;
-                };
-                let param = match named {
-                    Some(name) => params.iter().find(|p| p.name == *name),
-                    None => params.get(idx),
-                };
-                param.is_some_and(|p| {
-                    is_type_conforming(ctx.index, ctx.cand_url, arg_type, &p.type_name, &tp_strs)
-                })
+    // Eliminate incompatible overloads before inferring later arguments,
+    // particularly trailing lambdas with expensive bodies.
+    for (idx, (expr, named)) in call_arguments(view, ctx.source).enumerate() {
+        let Some(arg_type) = expr.and_then(|node| {
+            crate::inference::infer_node_type(
+                ctx.index,
+                ctx.cand_url,
+                node,
+                ctx.source,
+                ctx.file_root,
+            )
+        }) else {
+            return false;
+        };
+        candidate_decls.retain(|(params, type_params)| {
+            let param = match named {
+                Some(name) => params.iter().find(|param| param.name == name),
+                None => params.get(idx),
+            };
+            param.is_some_and(|param| {
+                let names: Vec<_> = type_params.iter().map(|name| name.as_str()).collect();
+                is_type_conforming(ctx.index, ctx.cand_url, &arg_type, &param.type_name, &names)
             })
-    })
+        });
+        if candidate_decls.is_empty() {
+            return false;
+        }
+    }
+    true
 }

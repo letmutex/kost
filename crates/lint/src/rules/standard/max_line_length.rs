@@ -1,5 +1,6 @@
 //! Built-in AST rule enforcing maximum line length (Ktlint rule 103).
 
+use super::lines::{exclusion_check, source_lines};
 use crate::context::LintCtx;
 use crate::rule::AstRule;
 use crate::types::TextRange;
@@ -40,66 +41,27 @@ impl AstRule for MaxLineLength {
     }
 }
 
-fn is_in_excluded_range(offset: usize, excluded: &[(usize, usize)]) -> bool {
-    match excluded.binary_search_by_key(&offset, |&(start, _)| start) {
-        Ok(_) => true,
-        Err(index) => index > 0 && offset < excluded[index - 1].1,
-    }
-}
-
 fn scan_line_lengths(
     source: &[u8],
     excluded: &[(usize, usize)],
     max_len: usize,
     ctx: &mut LintCtx,
 ) {
-    let mut line_number: u32 = 1;
-    let mut line_start: usize = 0;
-    let total_len = source.len();
-
-    while line_start < total_len {
-        let mut line_end = line_start;
-        while line_end < total_len && source[line_end] != b'\n' {
-            line_end += 1;
+    let mut is_excluded = exclusion_check(excluded);
+    for (number, offset, line) in source_lines(source) {
+        // UTF-8 cannot have more characters than bytes.
+        if line.len() <= max_len || is_excluded(offset) || is_exempt_line(trim_ascii_start(line)) {
+            continue;
         }
-
-        let mut actual_end = line_end;
-        if actual_end > line_start && source[actual_end - 1] == b'\r' {
-            actual_end -= 1;
+        let length = std::str::from_utf8(line).map_or(line.len(), |text| text.chars().count());
+        if length > max_len {
+            let message =
+                common::concat_str!("Exceeded max line length (", &max_len.to_string(), ")");
+            ctx.report_range(
+                TextRange::new(number, (max_len + 1) as u32, number, (length + 1) as u32),
+                message,
+            );
         }
-
-        let line_bytes = &source[line_start..actual_end];
-        let line_char_len =
-            std::str::from_utf8(line_bytes).map_or(line_bytes.len(), |line| line.chars().count());
-
-        if line_char_len > max_len && !is_in_excluded_range(line_start, excluded) {
-            let trimmed = trim_ascii_start(line_bytes);
-
-            if !is_exempt_line(trimmed) {
-                let violation_col = (max_len + 1) as u32;
-                let message = if max_len == DEFAULT_MAX_LINE_LENGTH {
-                    "Exceeded max line length (140)".to_string()
-                } else {
-                    common::concat_str!("Exceeded max line length (", &max_len.to_string(), ")")
-                };
-                ctx.report_range(
-                    TextRange::new(
-                        line_number,
-                        violation_col,
-                        line_number,
-                        (line_char_len + 1) as u32,
-                    ),
-                    message,
-                );
-            }
-        }
-
-        if line_end < total_len && source[line_end] == b'\n' {
-            line_start = line_end + 1;
-        } else {
-            line_start = line_end;
-        }
-        line_number += 1;
     }
 }
 

@@ -1,7 +1,9 @@
 use tree_sitter::Node;
 
 use crate::doc::Doc;
-use crate::lower::builders::{DelimitedListBuilder, format_assign_like, format_delimited_list_ext};
+use crate::lower::builders::{
+    DelimitedListBuilder, ListLayout, format_assign_like, format_delimited_list,
+};
 use crate::lower::context::LowerContext;
 
 #[derive(Default)]
@@ -237,18 +239,20 @@ fn format_accessor_parens<'a>(
         builder.handle_child(p_child, i, last_element_idx, ctx, lower_fn);
     }
     builder.flush(ctx, lower_fn);
-    format_delimited_list_ext(
+    format_delimited_list(
         "(",
         ")",
         builder.items,
         builder.dangling_comments,
-        has_trailing_comma,
-        false,
-        true,
-        ctx.options.trailing_comma_strategy,
-        true,
-        false,
-        false,
+        ListLayout {
+            has_user_trailing_comma: has_trailing_comma,
+            has_user_newline: false,
+            is_declaration: true,
+            strategy: ctx.options.trailing_comma_strategy,
+            use_continuation_indent: true,
+            omit_closing_break: false,
+            wrap_in_group: false,
+        },
     )
 }
 

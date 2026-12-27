@@ -255,16 +255,7 @@ pub fn infer_local_invoke(
         .map(|(_, ty)| ty.clone())
         .or_else(|| {
             has_local_value_binding(ctx, name, lookup_pos).then(|| {
-                super::variable::resolve_local_receiver_traced(
-                    ctx.index,
-                    ctx.current_url,
-                    name,
-                    lookup_pos,
-                    ctx.source,
-                    ctx.root,
-                    ctx.depth + 1,
-                    ctx.tracer,
-                )
+                super::variable::resolve_local_receiver_traced(ctx.sub_with_pos(lookup_pos), name)
             })?
         })?;
     let call_pos = find_call_pos(call_view, call_node);

@@ -3,7 +3,7 @@ use tree_sitter::Node;
 
 use super::ast_eval::{AstEvalContext, infer_expression_node};
 use super::call_parser::CallInfo;
-use super::expression::infer_receiver_type_depth_traced;
+use super::expression::infer_receiver_type_depth;
 use super::member::resolve_member_call_info_depth_traced;
 use super::trace::Tracer;
 use super::types::KotlinType;
@@ -52,27 +52,11 @@ pub fn resolve_infix_expression(
         return None;
     }
 
-    let left_type = infer_receiver_type_depth_traced(
-        index,
-        current_url,
-        left_text,
-        pos,
-        source,
-        root,
-        depth + 1,
-        &mut Tracer::Noop,
-    )?;
+    let left_type =
+        infer_receiver_type_depth(index, current_url, left_text, pos, source, root, depth + 1)?;
 
-    let right_type = infer_receiver_type_depth_traced(
-        index,
-        current_url,
-        right_text,
-        pos,
-        source,
-        root,
-        depth + 1,
-        &mut Tracer::Noop,
-    );
+    let right_type =
+        infer_receiver_type_depth(index, current_url, right_text, pos, source, root, depth + 1);
 
     let member_call = common::concat_str!(op_name, "(", right_text, ")");
     let call_info = CallInfo {

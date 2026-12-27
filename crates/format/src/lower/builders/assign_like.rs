@@ -67,30 +67,21 @@ pub fn format_assign_like_ext<'a>(
     Doc::concat(parts)
 }
 
-/// Formats an assignment-like construct where comments precede the RHS.
-pub fn format_assign_with_comments<'a>(
-    lhs_doc: Doc<'a>,
-    op: &'a str,
-    op_node: Option<Node<'a>>,
-    comments: &[Node<'a>],
-    rhs_node: Node<'a>,
-    rhs_doc: Doc<'a>,
-    ctx: &LowerContext<'a, '_>,
-    lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
-) -> Doc<'a> {
-    format_assign_with_comments_ext(
-        lhs_doc, op, op_node, comments, rhs_node, rhs_doc, false, ctx, lower_fn,
-    )
+pub struct AssignmentRhs<'a, 's> {
+    pub op_node: Option<Node<'a>>,
+    pub comments: &'s [Node<'a>],
+    pub node: Node<'a>,
+    pub doc: Doc<'a>,
+    pub is_destructuring: bool,
 }
 
 fn build_assign_comments_rhs<'a>(
-    comments: &[Node<'a>],
+    rhs: AssignmentRhs<'a, '_>,
     newline_before_comments: bool,
-    rhs_node: &Node<'a>,
-    rhs_doc: Doc<'a>,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) -> Doc<'a> {
+    let comments = rhs.comments;
     let mut parts = Vec::new();
     for (idx, c) in comments.iter().enumerate() {
         let has_newline = if idx == 0 {
@@ -106,48 +97,34 @@ fn build_assign_comments_rhs<'a>(
         parts.push(lower_fn(*c, ctx));
     }
     let last_c = comments.last().unwrap();
-    if ctx.has_user_newline_between(last_c, rhs_node) {
+    if ctx.has_user_newline_between(last_c, &rhs.node) {
         parts.push(Doc::HardLine);
     } else {
         parts.push(Doc::space());
     }
-    parts.push(rhs_doc);
+    parts.push(rhs.doc);
     Doc::concat(parts)
 }
 
-pub fn format_assign_with_comments_ext<'a>(
+pub fn format_assign_with_comments<'a>(
     lhs_doc: Doc<'a>,
     op: &'a str,
-    op_node: Option<Node<'a>>,
-    comments: &[Node<'a>],
-    rhs_node: Node<'a>,
-    rhs_doc: Doc<'a>,
-    is_destructuring: bool,
+    rhs: AssignmentRhs<'a, '_>,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) -> Doc<'a> {
-    if comments.is_empty() {
-        return format_assign_like_ext(lhs_doc, op, rhs_node, rhs_doc, is_destructuring, ctx);
-    }
-
-    let has_line_comment = comments.iter().any(|c| {
+    let Some(first_comment) = rhs.comments.first() else {
+        return format_assign_like_ext(lhs_doc, op, rhs.node, rhs.doc, rhs.is_destructuring, ctx);
+    };
+    let has_line_comment = rhs.comments.iter().any(|c| {
         c.kind() == "line_comment" || (c.kind() == "comment" && ctx.node_text(c).starts_with("//"))
     });
-
-    let first_c = &comments[0];
-    let newline_before_comments = op_node
+    let newline_before_comments = rhs
+        .op_node
         .as_ref()
-        .is_some_and(|op_n| ctx.has_user_newline_between(op_n, first_c));
-
-    let is_block = !has_line_comment && is_block_like_rhs_ext(&rhs_node, is_destructuring, ctx);
-    let full_rhs = build_assign_comments_rhs(
-        comments,
-        newline_before_comments,
-        &rhs_node,
-        rhs_doc,
-        ctx,
-        lower_fn,
-    );
+        .is_some_and(|op| ctx.has_user_newline_between(op, first_comment));
+    let is_block = !has_line_comment && is_block_like_rhs_ext(&rhs.node, rhs.is_destructuring, ctx);
+    let full_rhs = build_assign_comments_rhs(rhs, newline_before_comments, ctx, lower_fn);
 
     if has_line_comment {
         let gid = ctx.next_group_id();

@@ -9,7 +9,6 @@ use super::member_ranking::{
     record_ranked_candidates, sort_by_overload_score,
 };
 use super::qualification::qualify_type;
-use super::trace::Tracer;
 use super::types::KotlinType;
 use crate::indexer::WorkspaceIndex;
 use crate::syntax::signature::extract_return_type_from_signature;
@@ -64,13 +63,12 @@ pub(crate) fn resolve_container_members(
                 inferred_arg_types,
                 ctx.index,
             );
-            for (url, decl) in matching {
+            for candidate_decl in matching {
                 if let Some(inferred) = resolve_single_container_decl(
                     ctx.reborrow(),
                     c,
                     container_type,
-                    url,
-                    decl,
+                    candidate_decl,
                     call_info,
                     inferred_arg_types,
                     mode,
@@ -228,13 +226,11 @@ fn is_decl_applicable(
     true
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_single_container_decl(
     mut ctx: InferenceContext<'_, '_, '_>,
     container_str: &str,
     container_type: &str,
-    url: &Url,
-    decl: &crate::indexer::DeclarationItem,
+    (url, decl): (&Url, &crate::indexer::DeclarationItem),
     call_info: &CallInfo,
     inferred_arg_types: &[Option<KotlinType>],
     mode: MemberLookupMode,
@@ -280,29 +276,23 @@ fn resolve_single_container_decl(
         });
         return Some(KotlinType::UNIT);
     }
-    resolve_container_symbol_decl(
-        ctx.index,
-        ctx.current_url,
-        container_str,
-        url,
-        decl,
-        &origin,
-        mode,
-        ctx.tracer,
-    )
+    resolve_container_symbol_decl(ctx, container_str, url, decl, &origin, mode)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_container_symbol_decl(
-    index: &WorkspaceIndex,
-    current_url: &Url,
+    ctx: InferenceContext<'_, '_, '_>,
     container_str: &str,
     url: &Url,
     decl: &crate::indexer::DeclarationItem,
     origin: &str,
     mode: MemberLookupMode,
-    tracer: &mut Tracer,
 ) -> Option<KotlinType> {
+    let InferenceContext {
+        index,
+        current_url,
+        tracer,
+        ..
+    } = ctx;
     if matches!(
         decl.kind,
         SymbolKind::CLASS | SymbolKind::INTERFACE | SymbolKind::ENUM | SymbolKind::OBJECT

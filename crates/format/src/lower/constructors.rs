@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
 use crate::doc::Doc;
-use crate::lower::builders::{ListItem, format_delimited_list_ext};
+use crate::lower::builders::{ListItem, ListLayout, format_delimited_list};
 use crate::lower::context::LowerContext;
 
 pub fn primary_constructor_has_constructor_keyword(
@@ -144,18 +144,20 @@ pub fn lower_primary_constructor<'a>(
     let has_user_newline = open_p
         .zip(close_p)
         .is_some_and(|(o, c)| ctx.has_user_newline_between(&o, &c));
-    let params_doc = format_delimited_list_ext(
+    let params_doc = format_delimited_list(
         "(",
         ")",
         param_items,
         pending_comments,
-        has_trailing,
-        has_user_newline,
-        true,
-        ctx.options.trailing_comma_strategy,
-        true,
-        false,
-        true,
+        ListLayout {
+            has_user_trailing_comma: has_trailing,
+            has_user_newline,
+            is_declaration: true,
+            strategy: ctx.options.trailing_comma_strategy,
+            use_continuation_indent: true,
+            omit_closing_break: false,
+            wrap_in_group: true,
+        },
     );
 
     assemble_primary_constructor_doc(has_constructor, prefix_docs, params_doc)
@@ -218,61 +220,72 @@ fn assemble_secondary_constructor<'a>(
     }
 }
 
+#[derive(Default)]
+struct SecondaryConstructor<'a> {
+    modifier_docs: Vec<Doc<'a>>,
+    prefix_docs: Vec<Doc<'a>>,
+    params_doc: Option<Doc<'a>>,
+    delegation_doc: Option<Doc<'a>>,
+    colon_node: Option<Node<'a>>,
+    delegation_node: Option<Node<'a>>,
+    statements_node: Option<Node<'a>>,
+    has_braces: bool,
+}
+
 fn handle_secondary_constructor_child<'a>(
+    parts: &mut SecondaryConstructor<'a>,
     child: Node<'a>,
     prev_child: Option<Node<'a>>,
-    modifier_docs: &mut Vec<Doc<'a>>,
-    prefix_docs: &mut Vec<Doc<'a>>,
-    params_doc: &mut Option<Doc<'a>>,
-    delegation_doc: &mut Option<Doc<'a>>,
-    colon_node: &mut Option<Node<'a>>,
-    delegation_node: &mut Option<Node<'a>>,
-    statements_node: &mut Option<Node<'a>>,
-    has_braces: &mut bool,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) {
     let kind = child.kind();
     match kind {
         "context_receiver" => {
-            modifier_docs.push(lower_fn(child, ctx));
-            modifier_docs.push(Doc::HardLine);
+            parts.modifier_docs.push(lower_fn(child, ctx));
+            parts.modifier_docs.push(Doc::HardLine);
         }
         "modifiers" => {
-            modifier_docs.push(lower_fn(child, ctx));
+            parts.modifier_docs.push(lower_fn(child, ctx));
         }
         "constructor" => {
-            prefix_docs.push(Doc::text("constructor"));
+            parts.prefix_docs.push(Doc::text("constructor"));
         }
         "function_value_parameters" => {
-            *params_doc = Some(lower_fn(child, ctx));
+            parts.params_doc = Some(lower_fn(child, ctx));
         }
         ":" => {
-            *colon_node = Some(child);
+            parts.colon_node = Some(child);
         }
         "constructor_delegation_call" => {
-            *delegation_node = Some(child);
-            *delegation_doc = Some(lower_constructor_delegation_call(child, ctx, lower_fn));
+            parts.delegation_node = Some(child);
+            parts.delegation_doc = Some(lower_constructor_delegation_call(child, ctx, lower_fn));
         }
         "{" => {
-            *has_braces = true;
+            parts.has_braces = true;
         }
         "statements" if child.named_child_count() > 0 => {
-            *statements_node = Some(child);
+            parts.statements_node = Some(child);
         }
         "comment" | "line_comment" | "multiline_comment" => {
             let is_same_line =
                 prev_child.is_some_and(|p| !ctx.has_user_newline_between(&p, &child));
             if is_same_line {
-                if !prefix_docs.last().is_some_and(|d| d.ends_with_space())
-                    && !modifier_docs.last().is_some_and(|d| d.ends_with_space())
+                if !parts
+                    .prefix_docs
+                    .last()
+                    .is_some_and(|d| d.ends_with_space())
+                    && !parts
+                        .modifier_docs
+                        .last()
+                        .is_some_and(|d| d.ends_with_space())
                 {
-                    prefix_docs.push(Doc::space());
+                    parts.prefix_docs.push(Doc::space());
                 }
             } else {
-                prefix_docs.push(Doc::HardLine);
+                parts.prefix_docs.push(Doc::HardLine);
             }
-            prefix_docs.push(lower_fn(child, ctx));
+            parts.prefix_docs.push(lower_fn(child, ctx));
         }
         _ => {}
     }
@@ -283,43 +296,28 @@ pub fn lower_secondary_constructor<'a>(
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) -> Doc<'a> {
-    let mut modifier_docs = Vec::new();
-    let mut prefix_docs = Vec::new();
-    let mut params_doc = None;
-    let mut delegation_doc = None;
-    let mut colon_node = None;
-    let mut delegation_node = None;
-    let mut statements_node = None;
-    let mut has_braces = false;
+    let mut parts = SecondaryConstructor::default();
     let mut prev_child = None;
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        handle_secondary_constructor_child(
-            child,
-            prev_child,
-            &mut modifier_docs,
-            &mut prefix_docs,
-            &mut params_doc,
-            &mut delegation_doc,
-            &mut colon_node,
-            &mut delegation_node,
-            &mut statements_node,
-            &mut has_braces,
-            ctx,
-            lower_fn,
-        );
+        handle_secondary_constructor_child(&mut parts, child, prev_child, ctx, lower_fn);
         prev_child = Some(child);
     }
 
-    let mut header_parts = prefix_docs;
-    if let Some(params) = params_doc {
+    let mut header_parts = parts.prefix_docs;
+    if let Some(params) = parts.params_doc {
         header_parts.push(params);
     }
     let header = Doc::concat(header_parts);
 
-    let delegation_part = delegation_doc.map(|delegation| {
-        format_secondary_constructor_delegation(delegation, colon_node, delegation_node, ctx)
+    let delegation_part = parts.delegation_doc.map(|delegation| {
+        format_secondary_constructor_delegation(
+            delegation,
+            parts.colon_node,
+            parts.delegation_node,
+            ctx,
+        )
     });
 
     let mut all_head = vec![header];
@@ -327,10 +325,10 @@ pub fn lower_secondary_constructor<'a>(
         all_head.push(del);
     }
     let sig_doc = Doc::group(Doc::concat(all_head));
-    let head_doc = if modifier_docs.is_empty() {
+    let head_doc = if parts.modifier_docs.is_empty() {
         sig_doc
     } else {
-        let combined = Doc::concat(vec![Doc::concat(modifier_docs), sig_doc]);
+        let combined = Doc::concat(vec![Doc::concat(parts.modifier_docs), sig_doc]);
         if combined.has_hardline() {
             combined
         } else {
@@ -338,5 +336,11 @@ pub fn lower_secondary_constructor<'a>(
         }
     };
 
-    assemble_secondary_constructor(head_doc, has_braces, statements_node, ctx, lower_fn)
+    assemble_secondary_constructor(
+        head_doc,
+        parts.has_braces,
+        parts.statements_node,
+        ctx,
+        lower_fn,
+    )
 }

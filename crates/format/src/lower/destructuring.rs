@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
 use crate::doc::{Doc, GroupId};
-use crate::lower::builders::{ListItem, format_delimited_list};
+use crate::lower::builders::{ListItem, ListLayout, format_delimited_list};
 use crate::lower::context::LowerContext;
 
 pub fn lower_multi_variable_declaration_with_gid<'a>(
@@ -40,11 +40,15 @@ pub fn lower_multi_variable_declaration_with_gid<'a>(
         close_delim,
         items,
         Vec::new(),
-        has_trailing_comma,
-        strategy,
-        true,
-        omit_closing,
-        false,
+        ListLayout {
+            has_user_trailing_comma: has_trailing_comma,
+            has_user_newline: false,
+            is_declaration: false,
+            strategy,
+            use_continuation_indent: true,
+            omit_closing_break: omit_closing,
+            wrap_in_group: false,
+        },
     );
 
     let gid = if omit_closing {

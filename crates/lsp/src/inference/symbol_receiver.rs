@@ -4,7 +4,7 @@ use super::context::InferenceContext;
 use super::qualification::{resolve_full_type_name, resolve_type_by_imports_or_package};
 use super::trace::Tracer;
 use super::types::KotlinType;
-use super::variable::resolve_local_receiver_kt_traced;
+use super::variable::resolve_local_receiver_traced;
 use crate::indexer::{DeclarationItem, WorkspaceIndex};
 
 pub(crate) fn resolve_companion_object_type(
@@ -63,28 +63,30 @@ pub fn resolve_named_symbol_receiver(
 }
 
 pub(crate) fn resolve_named_symbol_receiver_with_companion(
-    ctx: InferenceContext<'_, '_, '_>,
+    mut ctx: InferenceContext<'_, '_, '_>,
     clean: &str,
     promote_companion: bool,
 ) -> Option<KotlinType> {
-    if let Some(local_type) = resolve_local_receiver_kt_traced(
-        ctx.index,
-        ctx.current_url,
-        clean,
-        ctx.pos,
-        ctx.source,
-        ctx.root,
-        ctx.depth,
-        ctx.tracer,
-    ) {
+    if let Some(local_type) = resolve_local_receiver_traced(ctx.reborrow(), clean) {
         ctx.tracer
             .record_step(|| common::concat_str!("Resolved local symbol `", clean, "`"));
         return Some(local_type);
     }
 
-    let enclosing_classes = super::scope_function::collect_visible_containers_depth(
-        ctx.index, ctx.root, ctx.pos, ctx.source, ctx.depth,
-    );
+    // Only members need a scope check. Resolving enclosing lambdas for an
+    // unknown or top-level name can recursively repeat argument inference.
+    let has_members = ctx.index.name_to_decls.get(clean).is_some_and(|decls| {
+        decls.iter().any(|(url, decl)| {
+            decl.container_name.is_some() && (!decl.is_private || url.as_ref() == ctx.current_url)
+        })
+    });
+    let enclosing_classes = if has_members {
+        super::scope_function::collect_visible_containers_depth(
+            ctx.index, ctx.root, ctx.pos, ctx.source, ctx.depth,
+        )
+    } else {
+        Default::default()
+    };
     let is_visible = |url: &Url, decl: &DeclarationItem| {
         if decl.is_private && url != ctx.current_url {
             return false;

@@ -116,7 +116,8 @@ fn match_fit_structural<'d, 'a>(
             });
         }
         Doc::FitsFirstLine(inner) => {
-            let is_at_end_of_target_group = !scratch.iter().any(|it| it.in_target_group);
+            // fits drains the target group before loading any following print items.
+            let is_at_end_of_target_group = !item.in_target_group || scratch.is_empty();
             scratch.push(FitItem {
                 doc: inner.as_ref(),
                 mode: Mode::Flat,

@@ -3,8 +3,7 @@ use tree_sitter::Node;
 
 use super::context::InferenceContext;
 use super::lambda_ast::{
-    find_enclosing_call_and_lambda, find_lambda_argument_index_in_call, find_param_index_in_lambda,
-    lambda_has_explicit_params,
+    find_enclosing_call_and_lambda, find_param_index_in_lambda, lambda_has_explicit_params,
 };
 use super::scope_enclosing_lambda::resolve_lambda_type_for_call_and_lambda;
 use super::types::KotlinType;
@@ -21,7 +20,6 @@ pub fn resolve_lambda_param_from_call(
         ctx.current_url,
         call_node,
         lambda_node,
-        ctx.pos,
         ctx.source,
         ctx.root,
         ctx.depth,
@@ -65,24 +63,14 @@ pub fn infer_lambda_param_type(
 }
 
 /// Infer type of implicit `it` for a known call and lambda node
-#[allow(clippy::too_many_arguments)]
 pub fn infer_lambda_it_type_for_call(
-    index: &WorkspaceIndex,
-    current_url: &Url,
+    ctx: InferenceContext<'_, '_, '_>,
     call_node: Node,
     lambda_node: Node,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
 ) -> Option<KotlinType> {
-    if depth > super::MAX_INFERENCE_DEPTH || lambda_has_explicit_params(lambda_node) {
+    if ctx.depth > super::MAX_INFERENCE_DEPTH || lambda_has_explicit_params(lambda_node) {
         return None;
     }
-    let _arg_idx = find_lambda_argument_index_in_call(call_node, lambda_node);
-    let mut tracer = super::trace::Tracer::Noop;
-    let ctx =
-        super::InferenceContext::new(index, current_url, pos, source, root, depth, &mut tracer);
     resolve_lambda_param_from_call(ctx, call_node, lambda_node, 0)
 }
 
@@ -97,16 +85,9 @@ pub fn infer_lambda_it_type(
     depth: usize,
 ) -> Option<KotlinType> {
     let (call_node, lambda_node) = find_enclosing_call_and_lambda(it_node)?;
-    infer_lambda_it_type_for_call(
-        index,
-        current_url,
-        call_node,
-        lambda_node,
-        pos,
-        source,
-        root,
-        depth,
-    )
+    let mut tracer = super::trace::Tracer::Noop;
+    let ctx = InferenceContext::new(index, current_url, pos, source, root, depth, &mut tracer);
+    infer_lambda_it_type_for_call(ctx, call_node, lambda_node)
 }
 
 fn resolve_decl_annotated_expected_type(

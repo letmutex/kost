@@ -1,5 +1,6 @@
 //! Built-in AST rule enforcing indentation conventions (Ktlint rule 102).
 
+use super::lines::{exclusion_check, source_lines};
 use crate::context::LintCtx;
 use crate::rule::AstRule;
 use crate::types::TextRange;
@@ -50,59 +51,20 @@ impl AstRule for Indent {
     }
 }
 
-fn is_in_excluded_range(offset: usize, excluded: &[(usize, usize)]) -> bool {
-    match excluded.binary_search_by_key(&offset, |&(start, _)| start) {
-        Ok(_) => true,
-        Err(index) => index > 0 && offset < excluded[index - 1].1,
-    }
-}
-
 fn scan_line_indentation(source: &[u8], excluded: &[(usize, usize)], ctx: &mut LintCtx) {
-    let mut line_number: u32 = 1;
-    let mut line_start: usize = 0;
-    let total_len = source.len();
-
-    while line_start < total_len {
-        let mut line_end = line_start;
-        while line_end < total_len && source[line_end] != b'\n' {
-            line_end += 1;
+    if ctx.indent_style() == common::editorconfig::IndentStyle::Tab || !source.contains(&b'\t') {
+        return;
+    }
+    let mut is_excluded = exclusion_check(excluded);
+    for (number, offset, line) in source_lines(source) {
+        let Some(indent) = line.iter().position(|byte| !matches!(byte, b' ' | b'\t')) else {
+            continue;
+        };
+        if line[..indent].contains(&b'\t') && !is_excluded(offset) {
+            ctx.report_range(
+                TextRange::new(number, 1, number, (indent + 1) as u32),
+                "Unexpected tab character(s)",
+            );
         }
-
-        let mut actual_end = line_end;
-        if actual_end > line_start && source[actual_end - 1] == b'\r' {
-            actual_end -= 1;
-        }
-
-        if !is_in_excluded_range(line_start, excluded) {
-            let mut indent_len = 0;
-            let mut has_tab = false;
-            while line_start + indent_len < actual_end
-                && (source[line_start + indent_len] == b' '
-                    || source[line_start + indent_len] == b'\t')
-            {
-                if source[line_start + indent_len] == b'\t' {
-                    has_tab = true;
-                }
-                indent_len += 1;
-            }
-
-            let line_content = &source[line_start + indent_len..actual_end];
-            if !line_content.is_empty()
-                && has_tab
-                && ctx.indent_style() != common::editorconfig::IndentStyle::Tab
-            {
-                ctx.report_range(
-                    TextRange::new(line_number, 1, line_number, (indent_len + 1) as u32),
-                    "Unexpected tab character(s)",
-                );
-            }
-        }
-
-        if line_end < total_len && source[line_end] == b'\n' {
-            line_start = line_end + 1;
-        } else {
-            line_start = line_end;
-        }
-        line_number += 1;
     }
 }

@@ -81,11 +81,15 @@ async fn run_progressive_pipeline(
         highest_kotlin.as_deref(),
         discovery.preferred_sdk,
         has_gradle_files,
+    )
+    .await;
+    apply_fast_path_summary(
+        &fast_path,
         &mut summary,
         &mut indexed_keys,
         &mut processed_archives,
-    )
-    .await;
+        config.prefer_sources,
+    );
     summary.kotlin_version = Some(fast_path.kotlin_version.clone());
     flush_segment(&index, SegmentKey::fast_path(), fast_path.symbols).await;
 
@@ -164,14 +168,11 @@ async fn async_stage_fast_path(
     kotlin_version: Option<&str>,
     pref_sdk: Option<u32>,
     has_gradle_files: bool,
-    summary: &mut IndexingSummary,
-    indexed_keys: &mut AHashSet<(SmolStr, SmolStr)>,
-    processed_archives: &mut AHashSet<PathBuf>,
 ) -> FastPathResult {
     let ws = workspace_root.to_path_buf();
     let cfg = config.clone();
     let kv = kotlin_version.map(|s| s.to_string());
-    let fast_path = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         run_fast_path_stage(&ws, &cfg, kv.as_deref(), pref_sdk, has_gradle_files)
     })
     .await
@@ -181,16 +182,7 @@ async fn async_stage_fast_path(
         symbols: vec![],
         metrics: vec![],
         kotlin_version: "".to_owned(),
-    });
-
-    apply_fast_path_summary(
-        &fast_path,
-        summary,
-        indexed_keys,
-        processed_archives,
-        config.prefer_sources,
-    );
-    fast_path
+    })
 }
 
 async fn async_stage_direct_deps(

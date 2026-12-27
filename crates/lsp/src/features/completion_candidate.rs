@@ -33,23 +33,12 @@ impl CompletionCandidateTracker {
 
     fn record_candidate_internal(
         &mut self,
-        decl: &DeclarationItem,
+        ctx: CandidateContext<'_>,
         is_source: bool,
         seen_keys: &mut HashSet<String>,
-        limit: usize,
-        auto_import_pkg: Option<&str>,
-        target_url: Option<&Url>,
-        is_callable_ref: bool,
     ) {
-        let ctx = CandidateContext {
-            decl,
-            auto_import_pkg,
-            target_url,
-            limit,
-            is_callable_ref,
-        };
         if matches!(
-            decl.kind,
+            ctx.decl.kind,
             tower_lsp::lsp_types::SymbolKind::FUNCTION
                 | tower_lsp::lsp_types::SymbolKind::METHOD
                 | tower_lsp::lsp_types::SymbolKind::CONSTRUCTOR
@@ -70,13 +59,15 @@ impl CompletionCandidateTracker {
         target_url: Option<&Url>,
     ) {
         self.record_candidate_internal(
-            decl,
+            CandidateContext {
+                decl,
+                auto_import_pkg,
+                target_url,
+                limit,
+                is_callable_ref: false,
+            },
             is_source,
             seen_keys,
-            limit,
-            auto_import_pkg,
-            target_url,
-            false,
         );
     }
 
@@ -100,13 +91,15 @@ impl CompletionCandidateTracker {
         target_url: Option<&Url>,
     ) {
         self.record_candidate_internal(
-            decl,
+            CandidateContext {
+                decl,
+                auto_import_pkg,
+                target_url,
+                limit,
+                is_callable_ref: true,
+            },
             is_source,
             seen_keys,
-            limit,
-            auto_import_pkg,
-            target_url,
-            true,
         );
     }
 

@@ -59,28 +59,7 @@ pub fn infer_receiver_type_depth(
     root: Option<Node>,
     depth: usize,
 ) -> Option<KotlinType> {
-    infer_receiver_type_depth_traced(
-        index,
-        current_url,
-        receiver,
-        pos,
-        source,
-        root,
-        depth,
-        &mut super::trace::Tracer::Noop,
-    )
-}
-
-pub fn infer_receiver_type_depth_traced(
-    index: &WorkspaceIndex,
-    current_url: &Url,
-    receiver: &str,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
-    tracer: &mut super::trace::Tracer,
-) -> Option<KotlinType> {
+    let tracer = &mut super::trace::Tracer::Noop;
     let ctx = InferenceContext::new(index, current_url, pos, source, root, depth, tracer);
     infer_receiver_type_expected_traced(ctx, receiver, None)
 }

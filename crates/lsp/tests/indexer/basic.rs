@@ -6,6 +6,24 @@ use smol_str::SmolStr;
 use tower_lsp::lsp_types::{Position, Range, SymbolKind, Url};
 
 #[test]
+fn unchanged_source_preserves_declaration_order() {
+    let mut index = WorkspaceIndex::new();
+    let first = Url::parse("file:///project/First.kt").unwrap();
+    let second = Url::parse("file:///project/Second.kt").unwrap();
+    let source = "fun run(value: Int) = value";
+    index.index_source(first.clone(), source);
+    index.index_source(second.clone(), "fun run() = 0");
+
+    index.index_source(first.clone(), source);
+    assert_eq!(index.name_to_decls["run"][0].0.as_ref(), &first);
+
+    index.index_source(first, "fun sum(value: Int) = value");
+    assert_eq!(index.name_to_decls["run"].len(), 1);
+    assert_eq!(index.name_to_decls["run"][0].0.as_ref(), &second);
+    assert_eq!(index.name_to_decls["sum"].len(), 1);
+}
+
+#[test]
 fn cross_file_navigation() {
     let mut index = WorkspaceIndex::new();
     let file1_url = Url::parse("file:///project/Model.kt").unwrap();

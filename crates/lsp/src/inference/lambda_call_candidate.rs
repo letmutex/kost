@@ -73,121 +73,133 @@ pub fn infer_decl_single_expression_return_type(
     Some(qualify_type(index, decl_url, &inferred))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn solve_sig_info_higher_order_call(
-    index: &WorkspaceIndex,
-    decl_url: &Url,
-    sig_info: &SignatureInfo,
-    receiver_type: Option<&KotlinType>,
-    explicit_type_args: &[KotlinType],
-    lambda_ret: Option<&KotlinType>,
-    arg_idx: usize,
-    has_container: bool,
-    is_trailing: bool,
-) -> Option<KotlinType> {
-    if receiver_type.is_none() && sig_info.receiver.is_some() {
-        return None;
-    }
-    if !is_explicit_type_arg_count_valid(sig_info.type_params.len(), explicit_type_args.len()) {
-        return None;
-    }
-    let mut system = ConstraintSystem::from_signature_info(index, sig_info);
-    for (param, arg_ty) in sig_info.type_params.iter().zip(explicit_type_args.iter()) {
-        system.bind(param.name.clone(), arg_ty.clone());
-    }
-    if let Some(rec) = receiver_type {
-        if let Some(ref decl_rec) = sig_info.receiver {
-            if !system.add_receiver_constraint_typed(rec, decl_rec) {
-                return None;
-            }
-        } else if has_container {
-            system.add_container_type_params_typed(rec);
-        } else {
-            return None;
-        }
-    }
-    let params = &sig_info.params;
-    let target_idx = if is_trailing {
-        map_trailing_lambda_param_index(index, params, arg_idx)
-    } else {
-        arg_idx
-    };
-    if !are_unpassed_parameters_compatible(params, target_idx, arg_idx) {
-        return None;
-    }
-    let target_param = params.get(target_idx)?;
-    let target_ty = target_param
-        .kotlin_type
-        .clone()
-        .or_else(|| system.parse_with_params(&target_param.type_name))?;
-    if !super::types::is_functional_or_sam(target_ty.unwrap_nullable_ref(), index) {
-        return None;
-    }
-    if let Some(lambda_return_type) = lambda_ret
-        && !system.add_lambda_return_constraint_typed(&target_ty, lambda_return_type)
-    {
-        return None;
-    }
-    if let (
-        Some(KotlinType::Function {
-            receiver: Some(actual_rec),
-            ..
-        }),
-        KotlinType::Function {
-            receiver: Some(decl_fn_rec),
-            ..
-        },
-    ) = (lambda_ret, target_ty.unwrap_nullable_ref())
-    {
-        system.add_subtype_constraint(actual_rec, decl_fn_rec);
-    }
-    if !check_type_param_bounds_satisfaction(index, &sig_info.type_params, &system.bindings) {
-        return None;
-    }
-    let target = sig_info.return_type.clone().unwrap_or(KotlinType::UNIT);
-    let solved = system.solve_and_substitute(&target);
-    Some(qualify_type(index, decl_url, &solved))
+#[derive(Clone, Copy)]
+pub struct HigherOrderArguments<'a> {
+    pub explicit_type_args: &'a [KotlinType],
+    pub lambda_ret: Option<&'a KotlinType>,
+    pub arg_idx: usize,
+    pub is_trailing: bool,
+    pub depth: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn solve_decl_higher_order_call(
-    index: &WorkspaceIndex,
-    decl: &DeclarationItem,
-    decl_url: &Url,
-    sig_info: &SignatureInfo,
-    receiver_type: Option<&KotlinType>,
-    explicit_type_args: &[KotlinType],
-    lambda_ret: Option<&KotlinType>,
-    arg_idx: usize,
-    is_trailing: bool,
-) -> Option<KotlinType> {
-    if sig_info.return_type.is_none()
-        && let Some(expr_ret) =
-            infer_decl_single_expression_return_type(index, decl_url, decl, Some(sig_info), 1)
-    {
-        let mut with_ret = sig_info.clone();
-        with_ret.return_type = Some(expr_ret);
-        return solve_sig_info_higher_order_call(
+impl HigherOrderArguments<'_> {
+    pub fn solve_decl(
+        &self,
+        index: &WorkspaceIndex,
+        decl: &DeclarationItem,
+        decl_url: &Url,
+        sig_info: &SignatureInfo,
+        receiver_type: Option<&KotlinType>,
+    ) -> Option<KotlinType> {
+        self.solve(
             index,
             decl_url,
-            &with_ret,
+            sig_info,
             receiver_type,
+            decl.container_name.is_some(),
+            || {
+                infer_decl_single_expression_return_type(
+                    index,
+                    decl_url,
+                    decl,
+                    Some(sig_info),
+                    self.depth + 1,
+                )
+            },
+        )
+    }
+
+    fn lambda_parameter_type(
+        &self,
+        index: &WorkspaceIndex,
+        sig_info: &SignatureInfo,
+        system: &ConstraintSystem,
+    ) -> Option<KotlinType> {
+        let params = &sig_info.params;
+        let target_idx = if self.is_trailing {
+            map_trailing_lambda_param_index(index, params, self.arg_idx)
+        } else {
+            self.arg_idx
+        };
+        if !are_unpassed_parameters_compatible(params, target_idx, self.arg_idx) {
+            return None;
+        }
+        let target_param = params.get(target_idx)?;
+        let target_ty = target_param
+            .kotlin_type
+            .clone()
+            .or_else(|| system.parse_with_params(&target_param.type_name))?;
+        if !super::types::is_functional_or_sam(target_ty.unwrap_nullable_ref(), index) {
+            return None;
+        }
+        Some(target_ty)
+    }
+
+    pub fn solve(
+        &self,
+        index: &WorkspaceIndex,
+        decl_url: &Url,
+        sig_info: &SignatureInfo,
+        receiver_type: Option<&KotlinType>,
+        has_container: bool,
+        infer_return: impl FnOnce() -> Option<KotlinType>,
+    ) -> Option<KotlinType> {
+        let Self {
             explicit_type_args,
             lambda_ret,
-            arg_idx,
-            decl.container_name.is_some(),
-            is_trailing,
-        );
+            ..
+        } = *self;
+        if receiver_type.is_none() && sig_info.receiver.is_some() {
+            return None;
+        }
+        if !is_explicit_type_arg_count_valid(sig_info.type_params.len(), explicit_type_args.len()) {
+            return None;
+        }
+        let mut system = ConstraintSystem::from_signature_info(index, sig_info);
+        for (param, arg_ty) in sig_info.type_params.iter().zip(explicit_type_args.iter()) {
+            system.bind(param.name.clone(), arg_ty.clone());
+        }
+        if let Some(rec) = receiver_type {
+            if let Some(ref decl_rec) = sig_info.receiver {
+                if !system.add_receiver_constraint_typed(rec, decl_rec) {
+                    return None;
+                }
+            } else if has_container {
+                system.add_container_type_params_typed(rec);
+            } else {
+                return None;
+            }
+        }
+        let target_ty = self.lambda_parameter_type(index, sig_info, &system)?;
+        if let Some(lambda_return_type) = lambda_ret
+            && !system.add_lambda_return_constraint_typed(&target_ty, lambda_return_type)
+        {
+            return None;
+        }
+        if let (
+            Some(KotlinType::Function {
+                receiver: Some(actual_rec),
+                ..
+            }),
+            KotlinType::Function {
+                receiver: Some(decl_fn_rec),
+                ..
+            },
+        ) = (lambda_ret, target_ty.unwrap_nullable_ref())
+        {
+            system.add_subtype_constraint(actual_rec, decl_fn_rec);
+        }
+        if !check_type_param_bounds_satisfaction(index, &sig_info.type_params, &system.bindings) {
+            return None;
+        }
+        // A forwarding overload can call the same name. Only enter its body once
+        // the receiver, arguments and bounds have established that it is applicable.
+        let target = sig_info
+            .return_type
+            .clone()
+            .or_else(infer_return)
+            .unwrap_or(KotlinType::UNIT);
+        let solved = system.solve_and_substitute(&target);
+        Some(qualify_type(index, decl_url, &solved))
     }
-    solve_sig_info_higher_order_call(
-        index,
-        decl_url,
-        sig_info,
-        receiver_type,
-        explicit_type_args,
-        lambda_ret,
-        arg_idx,
-        decl.container_name.is_some(),
-        is_trailing,
-    )
 }

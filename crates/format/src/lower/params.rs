@@ -2,8 +2,8 @@ use tree_sitter::Node;
 
 use crate::doc::Doc;
 use crate::lower::builders::{
-    DelimitedListBuilder, format_assign_like, format_assign_with_comments,
-    format_delimited_list_ext,
+    AssignmentRhs, DelimitedListBuilder, ListLayout, format_assign_like,
+    format_assign_with_comments, format_delimited_list,
 };
 use crate::lower::context::LowerContext;
 
@@ -106,10 +106,13 @@ pub fn lower_value_argument<'a>(
             return format_assign_with_comments(
                 lhs_doc,
                 "=",
-                op_node,
-                &comments_before_rhs,
-                rhs,
-                rhs_doc,
+                AssignmentRhs {
+                    op_node,
+                    comments: &comments_before_rhs,
+                    node: rhs,
+                    doc: rhs_doc,
+                    is_destructuring: false,
+                },
                 ctx,
                 lower_fn,
             );
@@ -178,18 +181,20 @@ pub fn lower_delimited_list_node<'a>(
                 .last()
                 .is_some_and(|d| d.doc.ends_with_brace()));
 
-    format_delimited_list_ext(
+    format_delimited_list(
         builder.open,
         builder.close,
         builder.items,
         builder.dangling_comments,
-        has_trailing,
-        builder.has_user_newline,
-        is_declaration,
-        ctx.options.trailing_comma_strategy,
-        use_cont,
-        omit_closing_break,
-        !is_declaration || kind == "type_parameters",
+        ListLayout {
+            has_user_trailing_comma: has_trailing,
+            has_user_newline: builder.has_user_newline,
+            is_declaration,
+            strategy: ctx.options.trailing_comma_strategy,
+            use_continuation_indent: use_cont,
+            omit_closing_break,
+            wrap_in_group: !is_declaration || kind == "type_parameters",
+        },
     )
 }
 
@@ -206,17 +211,19 @@ pub fn lower_value_arguments_multiline<'a>(
     }
     let omit_closing_break = !has_trailing
         && ctx.options.trailing_comma_strategy == crate::options::TrailingCommaStrategy::None;
-    format_delimited_list_ext(
+    format_delimited_list(
         builder.open,
         builder.close,
         items,
         builder.dangling_comments,
-        has_trailing,
-        true,
-        false,
-        ctx.options.trailing_comma_strategy,
-        true,
-        omit_closing_break,
-        false,
+        ListLayout {
+            has_user_trailing_comma: has_trailing,
+            has_user_newline: true,
+            is_declaration: false,
+            strategy: ctx.options.trailing_comma_strategy,
+            use_continuation_indent: true,
+            omit_closing_break,
+            wrap_in_group: false,
+        },
     )
 }

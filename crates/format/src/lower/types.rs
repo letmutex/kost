@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
 use crate::doc::Doc;
-use crate::lower::builders::{ListItem, format_assign_like, format_delimited_list};
+use crate::lower::builders::{ListItem, ListLayout, format_assign_like, format_delimited_list};
 use crate::lower::context::LowerContext;
 
 pub fn lower_type_alias<'a>(
@@ -78,11 +78,15 @@ pub fn lower_type_list<'a>(
         ">",
         items,
         Vec::new(),
-        has_user_trailing_comma,
-        ctx.options.trailing_comma_strategy,
-        true,
-        omit_closing_break,
-        true,
+        ListLayout {
+            has_user_trailing_comma,
+            has_user_newline: false,
+            is_declaration: false,
+            strategy: ctx.options.trailing_comma_strategy,
+            use_continuation_indent: true,
+            omit_closing_break,
+            wrap_in_group: true,
+        },
     )
 }
 

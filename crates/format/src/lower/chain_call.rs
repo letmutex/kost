@@ -1,6 +1,7 @@
 use tree_sitter::Node;
 
-use super::chain_step::SpineSegment;
+use super::chain::ChainLayout;
+use super::chain_step::{ChainLink, SpineSegment};
 use crate::doc::Doc;
 use crate::lower::context::LowerContext;
 
@@ -81,6 +82,8 @@ pub fn format_elvis_receiver<'a>(
 use super::chain_step::{ChainStep, should_break_scoping_root, should_step_group_with_previous};
 
 pub(crate) struct ChainAnalysis {
+    pub(crate) multiple_calls: bool,
+    pub(crate) keep_last_lambda_in_group: bool,
     pub(crate) has_comments: bool,
     pub(crate) break_scoping_root: bool,
     pub(crate) has_intermediate_lambda: bool,
@@ -106,40 +109,36 @@ pub(crate) fn analyze_chain<'a>(
             c.2.as_ref()
                 .is_some_and(|tl| should_break_scoping_root(receiver, tl, ctx))
         });
-    let lambda_count = steps
+    let preceding = &steps[..total_steps.saturating_sub(1)];
+    let trailing_lambda = steps.last().and_then(|step| step.call?.2);
+    let has_trailing_lambda = trailing_lambda.is_some();
+    let multiple_calls = steps
         .iter()
-        .filter(|s| s.call.as_ref().is_some_and(|c| c.2.is_some()))
-        .count();
-    let any_lambda_multiline = steps.iter().any(|s| {
-        s.call
-            .as_ref()
-            .is_some_and(|c| c.2.is_some_and(super::chain_format::is_lambda_multiline))
-    });
+        .filter(|step| step.call.is_some())
+        .nth(1)
+        .is_some();
+    let mut earlier_lambdas = preceding.iter().filter_map(|step| step.call?.2).peekable();
+    let multiple_lambdas = has_trailing_lambda && earlier_lambdas.peek().is_some();
+    let earlier_multiline = earlier_lambdas.any(super::chain_format::is_lambda_multiline);
+    let keep_last_lambda_in_group = multiple_lambdas
+        && !earlier_multiline
+        && !trailing_lambda.is_some_and(super::chain_format::is_lambda_multiline);
     let has_intermediate_lambda = break_scoping_root
-        || (total_steps > 1
-            && ((lambda_count > 1
-                && (ctx.style.preset != crate::options::StylePreset::Kotlinlang
-                    || any_lambda_multiline)
-                && steps
-                    .last()
-                    .is_some_and(|s| s.call.as_ref().is_some_and(|c| c.2.is_some())))
-                || steps[..total_steps - 1].iter().any(|s| {
-                    s.call
-                        .as_ref()
-                        .is_some_and(|c| c.2.is_some_and(super::chain_format::is_lambda_multiline))
-                })));
+        || earlier_multiline
+        || (multiple_lambdas
+            && (ctx.style.preset != crate::options::StylePreset::Kotlinlang
+                || !keep_last_lambda_in_group));
     let has_intermediate_break = has_intermediate_lambda
-        || steps[..total_steps.saturating_sub(1)].iter().any(|s| {
+        || preceding.iter().any(|s| {
             !s.comments.is_empty()
                 || s.call
                     .as_ref()
                     .is_some_and(|c| c.1.is_some_and(|va| ctx.node_text(&va).contains('\n')))
         });
-    let has_trailing_lambda = steps
-        .last()
-        .is_some_and(|s| s.call.as_ref().is_some_and(|c| c.2.is_some()));
 
     ChainAnalysis {
+        multiple_calls,
+        keep_last_lambda_in_group,
         has_comments,
         break_scoping_root,
         has_intermediate_lambda,
@@ -148,30 +147,22 @@ pub(crate) fn analyze_chain<'a>(
     }
 }
 
-pub(crate) fn should_prefix_continue<'a>(
-    step: &ChainStep<'a>,
+pub(super) fn should_prefix_continue<'a>(
+    chain: &ChainLayout<'a, '_>,
     idx: usize,
-    steps: &[ChainStep<'a>],
-    receiver: &Node<'a>,
-    prev_name: Option<&str>,
-    prev_is_call: bool,
-    prev_is_super_or_this: bool,
-    prev_op: Option<&str>,
-    has_trailing_lambda: bool,
-    has_intermediate_break: bool,
+    previous: ChainLink<'a>,
+    current: ChainLink<'a>,
     ctx: &LowerContext<'a, '_>,
 ) -> bool {
-    let total_steps = steps.len();
-    let total_calls = steps.iter().filter(|s| s.call.is_some()).count();
-    let has_comments = steps.iter().any(|s| !s.comments.is_empty());
-    let curr_target_name = step.lead_op.as_ref().map(|(_, _, t)| ctx.node_text(t));
-    let curr_op = step.lead_op.as_ref().map(|(o, _, _)| *o);
-    let curr_has_call = step.call.is_some();
+    let step = &chain.steps[idx];
+    let total_steps = chain.steps.len();
+    let receiver = chain.receiver;
+    let analysis = &chain.analysis;
 
     if matches!(
         receiver.kind(),
         "when_expression" | "if_expression" | "try_expression"
-    ) && curr_has_call
+    ) && current.is_call
     {
         return false;
     }
@@ -184,110 +175,35 @@ pub(crate) fn should_prefix_continue<'a>(
     if !step.comments.is_empty() {
         return false;
     }
-    if total_steps == 1 && has_trailing_lambda && !has_intermediate_break {
-        let recv_len = prev_name.map(|n| n.len()).unwrap_or(0);
-        let target_len = curr_target_name.map(|n| n.len()).unwrap_or(0);
+    if total_steps == 1 && analysis.has_trailing_lambda && !analysis.has_intermediate_break {
+        let recv_len = previous.name.map(|n| n.len()).unwrap_or(0);
+        let target_len = current.name.map(|n| n.len()).unwrap_or(0);
         return recv_len + 1 + target_len + 2 <= ctx.options.max_width;
     }
-    if total_calls <= 1 && has_trailing_lambda && !has_intermediate_break && !prev_is_call {
+    if !analysis.multiple_calls
+        && analysis.has_trailing_lambda
+        && !analysis.has_intermediate_break
+        && !previous.is_call
+    {
         return true;
     }
     if total_steps == 1
-        && prev_name.is_some()
+        && previous.name.is_some()
         && step
             .call
             .as_ref()
             .is_some_and(|c| c.1.is_none() && c.2.is_some())
-        && curr_target_name.is_some_and(|t| {
-            let recv_len = prev_name.map(|n| n.len()).unwrap_or(0);
+        && current.name.is_some_and(|t| {
+            let recv_len = previous.name.map(|n| n.len()).unwrap_or(0);
             recv_len + 1 + t.len() + 2 <= ctx.options.max_width
         })
     {
         return true;
     }
-    if total_steps == 1 && !curr_has_call && !has_comments {
+    if total_steps == 1 && !current.is_call && !analysis.has_comments {
         return true;
     }
-    should_step_group_with_previous(
-        idx,
-        prev_is_call,
-        prev_name,
-        prev_is_super_or_this,
-        prev_op,
-        curr_op,
-        curr_target_name,
-        curr_has_call,
-        ctx.options.continuation_indent,
-    )
-}
-
-pub(crate) fn accumulate_chain_step<'a>(
-    prefix_doc: &mut Doc<'a>,
-    tail_docs: &mut Vec<Doc<'a>>,
-    last_call_prefix_gid: &mut Option<crate::doc::GroupId>,
-    selector_docs: Vec<Doc<'a>>,
-    call_docs: Vec<Doc<'a>>,
-    in_prefix: bool,
-    is_last: bool,
-    curr_has_call: bool,
-    idx: usize,
-    total_steps: usize,
-    lead_op_is_none: bool,
-    has_trailing_lambda: bool,
-    has_intermediate_break: bool,
-    receiver_kind: &str,
-    step_call_is_none: bool,
-    ctx: &LowerContext<'a, '_>,
-) {
-    if in_prefix {
-        if (idx == 0 && lead_op_is_none)
-            || (total_steps == 1 && has_trailing_lambda && !has_intermediate_break)
-            || (total_steps == 1
-                && !curr_has_call
-                && matches!(
-                    receiver_kind,
-                    "when_expression" | "if_expression" | "try_expression" | "lambda_literal"
-                ))
-        {
-            let prev = std::mem::replace(prefix_doc, Doc::empty());
-            *prefix_doc = Doc::concat(vec![
-                prev,
-                Doc::concat(selector_docs),
-                Doc::concat(call_docs),
-            ]);
-        } else if step_call_is_none {
-            let mut step_docs = selector_docs;
-            step_docs.extend(call_docs);
-            let prev = std::mem::replace(prefix_doc, Doc::empty());
-            *prefix_doc = Doc::group(Doc::concat(vec![
-                prev,
-                Doc::continuation_indent(Doc::concat(vec![Doc::SoftLine, Doc::concat(step_docs)])),
-            ]));
-        } else {
-            let pgid = ctx.next_group_id();
-            if is_last && curr_has_call {
-                *last_call_prefix_gid = Some(pgid);
-            }
-            let prev = std::mem::replace(prefix_doc, Doc::empty());
-            *prefix_doc = Doc::group_with_id(
-                pgid,
-                Doc::concat(vec![
-                    prev,
-                    Doc::continuation_indent(Doc::concat(vec![
-                        Doc::SoftLine,
-                        Doc::concat(selector_docs),
-                    ])),
-                ]),
-            );
-            if !call_docs.is_empty() {
-                let prev_grouped = std::mem::replace(prefix_doc, Doc::empty());
-                *prefix_doc = Doc::concat(vec![prev_grouped, Doc::concat(call_docs)]);
-            }
-        }
-    } else {
-        tail_docs.extend(selector_docs);
-        tail_docs.extend(call_docs);
-    }
+    should_step_group_with_previous(idx, previous, current, ctx.options.continuation_indent)
 }
 
 pub fn format_last_call<'a>(

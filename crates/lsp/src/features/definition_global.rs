@@ -1,18 +1,16 @@
 use tower_lsp::lsp_types::Location;
 
+use super::definition::DefinitionQuery;
 use super::definition_match::{pick_best_match_scored, pick_best_match_with_overload};
 use crate::indexer::{DeclarationItem, DeclarationRef, FileSymbols, WorkspaceIndex, is_source_url};
 use crate::inference::KotlinType;
 
-pub fn find_explicit_import_definition(
-    index: &WorkspaceIndex,
+fn find_explicit_import_definition(
+    query: &DefinitionQuery<'_>,
     current_file: Option<&FileSymbols>,
-    symbol_name: &str,
-    is_call: bool,
-    raw_args: &[&str],
-    inferred_types: &[Option<KotlinType>],
-    target_location: Option<&Location>,
 ) -> Option<(Location, bool)> {
+    let index = query.index;
+    let symbol_name = query.symbol_name;
     let file_symbols = current_file?;
     let mut partial_fallback = None;
     for import in &file_symbols.imports {
@@ -41,11 +39,11 @@ pub fn find_explicit_import_definition(
                                     == Some(pkg)
                             })
                     }),
-                    is_call,
-                    raw_args,
-                    inferred_types,
+                    query.is_call,
+                    query.raw_args,
+                    query.inferred_types,
                     index,
-                    target_location,
+                    query.target_location,
                 ) {
                     if is_strict {
                         return Some((loc, true));
@@ -61,16 +59,13 @@ pub fn find_explicit_import_definition(
 fn find_star_import_definition<F>(
     current_file: &FileSymbols,
     decls: &[DeclarationRef],
-    is_call: bool,
-    raw_args: &[&str],
-    inferred_types: &[Option<KotlinType>],
-    index: &WorkspaceIndex,
+    query: &DefinitionQuery<'_>,
     is_visible: &F,
-    target_location: Option<&Location>,
 ) -> Option<(Location, bool)>
 where
     F: Fn(&DeclarationItem) -> bool,
 {
+    let index = query.index;
     if !current_file.imports.iter().any(|import| import.is_star) {
         return None;
     }
@@ -89,37 +84,26 @@ where
                             .any(|import| import.is_star && import.path == pkg)
                     })
         }),
-        is_call,
-        raw_args,
-        inferred_types,
+        query.is_call,
+        query.raw_args,
+        query.inferred_types,
         index,
-        target_location,
+        query.target_location,
     )
 }
 
 pub fn find_imported_or_same_package_definition<F>(
-    index: &WorkspaceIndex,
+    query: &DefinitionQuery<'_>,
     current_file: Option<&FileSymbols>,
-    symbol_name: &str,
-    is_call: bool,
-    raw_args: &[&str],
-    inferred_types: &[Option<KotlinType>],
     is_visible: &F,
-    target_location: Option<&Location>,
 ) -> Option<(Location, bool)>
 where
     F: Fn(&DeclarationItem) -> bool,
 {
+    let index = query.index;
+    let symbol_name = query.symbol_name;
     let mut partial_fallback = None;
-    if let Some((loc, is_strict)) = find_explicit_import_definition(
-        index,
-        current_file,
-        symbol_name,
-        is_call,
-        raw_args,
-        inferred_types,
-        target_location,
-    ) {
+    if let Some((loc, is_strict)) = find_explicit_import_definition(query, current_file) {
         if is_strict {
             return Some((loc, true));
         }
@@ -141,11 +125,11 @@ where
                     .and_then(|file_syms| file_syms.package_name.as_deref())
                     == current_pkg
         }),
-        is_call,
-        raw_args,
-        inferred_types,
+        query.is_call,
+        query.raw_args,
+        query.inferred_types,
         index,
-        target_location,
+        query.target_location,
     ) {
         if is_strict {
             return Some((loc, true));
@@ -154,16 +138,8 @@ where
     }
 
     if let Some(file_syms) = current_file
-        && let Some((loc, is_strict)) = find_star_import_definition(
-            file_syms,
-            decls,
-            is_call,
-            raw_args,
-            inferred_types,
-            index,
-            is_visible,
-            target_location,
-        )
+        && let Some((loc, is_strict)) =
+            find_star_import_definition(file_syms, decls, query, is_visible)
     {
         if is_strict {
             return Some((loc, true));

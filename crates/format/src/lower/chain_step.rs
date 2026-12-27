@@ -167,7 +167,7 @@ pub(crate) enum PostOp<'a> {
 }
 
 pub(crate) fn assemble_chain_steps<'a>(segments: Vec<SpineSegment<'a>>) -> Vec<ChainStep<'a>> {
-    let mut steps = Vec::new();
+    let mut steps = Vec::with_capacity(segments.len().div_ceil(2));
     let mut current_step = ChainStep::default();
 
     for seg in segments {
@@ -218,49 +218,41 @@ pub(crate) fn assemble_chain_steps<'a>(segments: Vec<SpineSegment<'a>>) -> Vec<C
     steps
 }
 
-pub(crate) fn should_step_group_with_previous(
+#[derive(Clone, Copy, Default)]
+pub(super) struct ChainLink<'a> {
+    pub name: Option<&'a str>,
+    pub op: Option<&'a str>,
+    pub is_call: bool,
+    pub is_super_or_this: bool,
+}
+
+pub(super) fn should_step_group_with_previous(
     idx: usize,
-    prev_is_call: bool,
-    prev_name: Option<&str>,
-    prev_is_super_or_this: bool,
-    prev_op: Option<&str>,
-    curr_op: Option<&str>,
-    curr_target_name: Option<&str>,
-    curr_has_call: bool,
+    previous: ChainLink<'_>,
+    current: ChainLink<'_>,
     continuation_indent: usize,
 ) -> bool {
-    if prev_op == Some("::") {
+    if previous.op == Some("::") {
         return false;
     }
     if idx == 0
-        && let Some(name) = prev_name
+        && let Some(name) = previous.name
         && name.len() < continuation_indent
     {
         return true;
     }
-    if prev_is_super_or_this {
+    if previous.is_super_or_this {
         return true;
     }
-    if !curr_has_call {
-        if !prev_is_call && curr_op == Some(".") {
-            return true;
-        }
-        if let Some(target) = curr_target_name
-            && target.starts_with(|c: char| c.is_ascii_uppercase())
-            && !target.chars().all(|c| !c.is_ascii_lowercase())
-        {
-            return true;
-        }
-        return false;
+    let looks_like_type = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().any(|c| c.is_ascii_lowercase())
+    };
+    if current.is_call {
+        !previous.is_call && previous.name.is_some_and(looks_like_type)
+    } else {
+        (!previous.is_call && current.op == Some(".")) || current.name.is_some_and(looks_like_type)
     }
-    if !prev_is_call
-        && let Some(name) = prev_name
-        && name.starts_with(|c: char| c.is_ascii_uppercase())
-        && !name.chars().all(|c| !c.is_ascii_lowercase())
-    {
-        return true;
-    }
-    false
 }
 
 fn compute_ast_indent_col(node: Node<'_>, block_indent: usize) -> usize {

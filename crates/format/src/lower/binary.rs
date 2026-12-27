@@ -61,6 +61,13 @@ pub fn lower_binary_expression<'a>(
     lower_binary_expression_internal(node, None, ctx, lower_fn)
 }
 
+#[derive(Default)]
+struct BinaryComments<'a> {
+    after_left: Vec<Node<'a>>,
+    after_op: Vec<Node<'a>>,
+    after_right: Vec<Node<'a>>,
+}
+
 fn lower_binary_expression_internal<'a>(
     node: Node<'a>,
     prefix_doc: Option<Doc<'a>>,
@@ -70,10 +77,7 @@ fn lower_binary_expression_internal<'a>(
     let mut left = None;
     let mut op_node = None;
     let mut right = None;
-    let mut comments_after_left = Vec::new();
-    let mut comments_after_op = Vec::new();
-    let mut comments_after_right = Vec::new();
-
+    let mut comments = BinaryComments::default();
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         if matches!(
@@ -81,11 +85,11 @@ fn lower_binary_expression_internal<'a>(
             "comment" | "line_comment" | "multiline_comment"
         ) {
             if right.is_some() {
-                comments_after_right.push(child);
+                comments.after_right.push(child);
             } else if op_node.is_some() {
-                comments_after_op.push(child);
+                comments.after_op.push(child);
             } else if left.is_some() {
-                comments_after_left.push(child);
+                comments.after_left.push(child);
             }
             continue;
         }
@@ -104,17 +108,7 @@ fn lower_binary_expression_internal<'a>(
         return Doc::text(ctx.node_text(&node));
     };
 
-    format_simple_binary(
-        l,
-        op,
-        r,
-        comments_after_left,
-        comments_after_op,
-        comments_after_right,
-        prefix_doc,
-        ctx,
-        lower_fn,
-    )
+    format_simple_binary(l, op, r, comments, prefix_doc, ctx, lower_fn)
 }
 
 fn assemble_binary_operand_with_comments<'a>(
@@ -163,9 +157,7 @@ fn format_simple_binary<'a>(
     l: Node<'a>,
     op: Node<'a>,
     r: Node<'a>,
-    comments_after_left: Vec<Node<'a>>,
-    comments_after_op: Vec<Node<'a>>,
-    comments_after_right: Vec<Node<'a>>,
+    comments: BinaryComments<'a>,
     prefix_doc: Option<Doc<'a>>,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
@@ -176,16 +168,16 @@ fn format_simple_binary<'a>(
         return Doc::concat(vec![lower_fn(l, ctx), Doc::text(op_text), lower_fn(r, ctx)]);
     }
 
-    let has_left_trailing = !comments_after_left.is_empty();
+    let has_left_trailing = !comments.after_left.is_empty();
     let full_left =
-        assemble_binary_operand_with_comments(l, comments_after_left, prefix_doc, ctx, lower_fn);
+        assemble_binary_operand_with_comments(l, comments.after_left, prefix_doc, ctx, lower_fn);
     let full_right =
-        assemble_binary_operand_with_comments(r, comments_after_right, None, ctx, lower_fn);
+        assemble_binary_operand_with_comments(r, comments.after_right, None, ctx, lower_fn);
 
     if op_text == "?:" {
         return super::binary_chain::format_elvis_operator_doc(
             op,
-            comments_after_op,
+            comments.after_op,
             full_left,
             full_right,
             has_left_trailing,
@@ -196,10 +188,10 @@ fn format_simple_binary<'a>(
 
     let gid = ctx.next_group_id();
     let mut op_parts = vec![Doc::space(), Doc::text(op_text)];
-    let has_op_trailing = !comments_after_op.is_empty();
+    let has_op_trailing = !comments.after_op.is_empty();
     op_parts.extend(super::binary_chain::lower_trailing_comments(
         &op,
-        comments_after_op,
+        comments.after_op,
         ctx,
         lower_fn,
     ));

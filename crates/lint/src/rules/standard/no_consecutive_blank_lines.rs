@@ -1,5 +1,6 @@
 //! Built-in AST rule forbidding consecutive blank lines (Ktlint rule 70).
 
+use super::lines::{exclusion_check, source_lines};
 use crate::context::LintCtx;
 use crate::rule::AstRule;
 use crate::types::TextRange;
@@ -33,62 +34,17 @@ impl AstRule for NoConsecutiveBlankLines {
     }
 }
 
-fn is_in_excluded_range(offset: usize, excluded: &[(usize, usize)]) -> bool {
-    match excluded.binary_search_by_key(&offset, |&(start, _)| start) {
-        Ok(_) => true,
-        Err(index) => index > 0 && offset < excluded[index - 1].1,
-    }
-}
-
 fn scan_consecutive_blank_lines(source: &[u8], excluded: &[(usize, usize)], ctx: &mut LintCtx) {
-    let mut line_number: u32 = 1;
-    let mut line_start_byte: usize = 0;
-    let mut consecutive_blank_lines: usize = 0;
-    let total_len = source.len();
-
-    while line_start_byte < total_len {
-        let mut line_end_byte = line_start_byte;
-        while line_end_byte < total_len && source[line_end_byte] != b'\n' {
-            line_end_byte += 1;
+    let mut is_excluded = exclusion_check(excluded);
+    let mut previous_blank = false;
+    for (number, offset, line) in source_lines(source) {
+        let blank = line.iter().all(|byte| matches!(byte, b' ' | b'\t')) && !is_excluded(offset);
+        if blank && previous_blank {
+            ctx.report_range(
+                TextRange::new(number, 1, number, 1),
+                "Needless blank line(s)",
+            );
         }
-
-        let mut content_end = line_end_byte;
-        if content_end > line_start_byte && source[content_end - 1] == b'\r' {
-            content_end -= 1;
-        }
-
-        let mut is_blank = true;
-        for &byte in &source[line_start_byte..content_end] {
-            if byte != b' ' && byte != b'\t' {
-                is_blank = false;
-                break;
-            }
-        }
-
-        if is_in_excluded_range(line_start_byte, excluded) {
-            consecutive_blank_lines = 0;
-        } else if is_blank {
-            consecutive_blank_lines += 1;
-            if consecutive_blank_lines >= 2 {
-                ctx.report_range(
-                    TextRange {
-                        start_line: line_number,
-                        start_col: 1,
-                        end_line: line_number,
-                        end_col: 1,
-                    },
-                    "Needless blank line(s)",
-                );
-            }
-        } else {
-            consecutive_blank_lines = 0;
-        }
-
-        line_start_byte = if line_end_byte < total_len {
-            line_end_byte + 1
-        } else {
-            total_len
-        };
-        line_number += 1;
+        previous_blank = blank;
     }
 }

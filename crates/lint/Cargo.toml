@@ -10,6 +10,7 @@ ahash = { workspace = true }
 cli = { workspace = true }
 common = { workspace = true }
 indexmap = { workspace = true, features = ["serde"] }
+memchr = { workspace = true }
 rayon = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }

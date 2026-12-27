@@ -1,5 +1,6 @@
 use tree_sitter::Node;
 
+use super::chain::ChainLayout;
 use super::chain_call::LastCallData;
 use super::chain_step::{ChainStep, PostOp};
 use crate::doc::Doc;
@@ -81,32 +82,6 @@ pub(crate) fn is_lambda_multiline(node: Node<'_>) -> bool {
     })
 }
 
-fn should_keep_in_chain_group<'a>(
-    step: &ChainStep<'a>,
-    steps: &[ChainStep<'a>],
-    in_prefix: bool,
-) -> bool {
-    if in_prefix {
-        return false;
-    }
-    let total_steps = steps.len();
-    let lambda_count = steps
-        .iter()
-        .filter(|s| s.call.as_ref().is_some_and(|c| c.2.is_some()))
-        .count();
-    let last_lambda_is_single_line = step
-        .call
-        .and_then(|c| c.2)
-        .is_some_and(|l| !is_lambda_multiline(l));
-    lambda_count > 1
-        && last_lambda_is_single_line
-        && !steps[..total_steps - 1].iter().any(|s| {
-            s.call
-                .as_ref()
-                .is_some_and(|c| c.2.is_some_and(is_lambda_multiline))
-        })
-}
-
 fn lower_last_call_args<'a>(
     ta: Option<Node<'a>>,
     va: Option<Node<'a>>,
@@ -138,38 +113,33 @@ fn lower_last_call_args<'a>(
     call_docs
 }
 
-pub(crate) fn lower_step_call<'a>(
-    step: &ChainStep<'a>,
+pub(super) fn lower_step_call<'a>(
+    chain: &ChainLayout<'a, '_>,
     idx: usize,
-    steps: &[ChainStep<'a>],
-    receiver: &Node<'a>,
     in_prefix: bool,
-    break_scoping_root: bool,
-    is_on_rhs: &mut Option<bool>,
     last_call: &mut Option<LastCallData<'a>>,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) -> Vec<Doc<'a>> {
     let mut call_docs = Vec::new();
+    let steps = chain.steps;
+    let step = &steps[idx];
+    let analysis = &chain.analysis;
     let total_steps = steps.len();
-    let total_calls = steps.iter().filter(|s| s.call.is_some()).count();
-    let has_trailing_lambda = steps
-        .last()
-        .is_some_and(|s| s.call.as_ref().is_some_and(|c| c.2.is_some()));
     let is_last = idx + 1 == total_steps;
 
     if is_last
         && step.post_ops.is_empty()
         && let Some((ta, va, tl)) = step.call
         && !in_prefix
-        && total_calls > 1
-        && !has_trailing_lambda
+        && analysis.multiple_calls
+        && !analysis.has_trailing_lambda
     {
         call_docs = lower_last_call_args(ta, va, tl, last_call, ctx, lower_fn);
     } else if is_last
         && step.post_ops.is_empty()
         && step.call.is_some()
-        && !should_keep_in_chain_group(step, steps, in_prefix)
+        && (in_prefix || !analysis.keep_last_lambda_in_group)
     {
         *last_call = step.call;
     } else if let Some((ta, va, tl)) = step.call {
@@ -189,11 +159,12 @@ pub(crate) fn lower_step_call<'a>(
         }
         if let Some(tl_node) = tl {
             call_docs.push(Doc::space());
-            if idx == 0 && break_scoping_root {
+            if idx == 0 && analysis.break_scoping_root {
                 let mut tl_doc = super::lambda::lower_lambda_node_multiline(tl_node, ctx, lower_fn);
                 if ctx.options.continuation_indent == 2 && total_steps > 1 {
-                    let on_rhs = *is_on_rhs
-                        .get_or_insert_with(|| super::chain_call::is_receiver_on_rhs(*receiver));
+                    let on_rhs = chain
+                        .is_on_rhs
+                        .unwrap_or_else(|| super::chain_call::is_receiver_on_rhs(chain.receiver));
                     if !on_rhs {
                         tl_doc = Doc::continuation_indent(tl_doc);
                     }

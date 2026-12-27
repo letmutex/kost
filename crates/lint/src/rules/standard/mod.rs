@@ -53,6 +53,7 @@ pub mod kdoc_delimiter;
 pub mod kdoc_wrapping;
 pub mod keyword_spacing;
 pub mod lambda_return;
+mod lines;
 pub mod max_line_length;
 pub mod mixed_condition_operators;
 pub mod modifier_list_spacing;

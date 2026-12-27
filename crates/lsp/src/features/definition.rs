@@ -72,31 +72,6 @@ fn check_call_status(target_node: Option<Node>, symbol_name: &str, source: &str)
     (is_direct_call, is_callable_ref)
 }
 
-fn resolve_call_site_args(
-    target_node: Option<Node>,
-    source: &str,
-    index: &WorkspaceIndex,
-    current_url: &Url,
-    pos: Position,
-    root: Option<Node>,
-    is_direct_call: bool,
-    skip_lambda_return_type: bool,
-) -> (Vec<String>, Vec<Option<KotlinType>>) {
-    if is_direct_call {
-        crate::inference::overload::extract_call_site_arguments_opts(
-            target_node,
-            source,
-            index,
-            current_url,
-            pos,
-            root,
-            skip_lambda_return_type,
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    }
-}
-
 pub fn find_definition_with_root_opts(
     index: &WorkspaceIndex,
     current_url: &Url,
@@ -124,16 +99,19 @@ pub fn find_definition_with_root_opts(
         return Some(loc);
     }
 
-    let (raw_args, inferred_types) = resolve_call_site_args(
-        target_node,
-        source,
-        index,
-        current_url,
-        pos,
-        root,
-        is_direct_call,
-        opts.skip_lambda_return_type,
-    );
+    let (raw_args, inferred_types) = if is_direct_call {
+        crate::inference::overload::extract_call_site_arguments_opts(
+            target_node,
+            source,
+            index,
+            current_url,
+            pos,
+            root,
+            opts.skip_lambda_return_type,
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let raw_args_refs: Vec<&str> = raw_args.iter().map(|s| s.as_str()).collect();
 
     let query = DefinitionQuery {
