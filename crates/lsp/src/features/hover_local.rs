@@ -230,16 +230,16 @@ pub fn format_implicit_it_hover(
     let (inferred_type, trace_md) = if type_infer_opt.is_trace_enabled() {
         let mut collector = crate::inference::TraceCollector::new();
         let mut tracer = crate::inference::Tracer::Active(&mut collector);
-        let ty = crate::inference::resolve_it_keyword_traced(
+        let ctx = crate::inference::InferenceContext::new(
             index,
             current_url,
-            target_node,
             pos,
             source,
             Some(root_node),
             0,
             &mut tracer,
         );
+        let ty = crate::inference::resolve_it_keyword_traced(ctx, target_node);
         (ty, Some(collector.render_markdown()))
     } else {
         let ty = crate::inference::resolve_it_keyword(

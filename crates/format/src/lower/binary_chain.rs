@@ -83,8 +83,7 @@ pub(crate) fn collect_binary_elements<'a>(
 
 fn push_chainable_rhs_operand<'a>(
     node: &Node<'a>,
-    elem: Node<'a>,
-    elem_doc: Doc<'a>,
+    (elem, elem_doc): (Node<'a>, Doc<'a>),
     prev_elem: Option<Node<'a>>,
     op_on_newline: bool,
     gid: crate::doc::GroupId,
@@ -226,8 +225,7 @@ pub(crate) fn format_chainable_binary<'a>(
             };
             push_chainable_rhs_operand(
                 &node,
-                elem,
-                elem_doc,
+                (elem, elem_doc),
                 prev_elem,
                 op_on_newline,
                 gid,

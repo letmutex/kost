@@ -74,7 +74,7 @@ pub fn find_references(
     source: &str,
     include_declaration: bool,
 ) -> Vec<Location> {
-    find_references_profiled(
+    find_references_with_root(
         index,
         current_url,
         symbol_name,
@@ -82,9 +82,7 @@ pub fn find_references(
         source,
         None,
         include_declaration,
-        false,
     )
-    .0
 }
 
 pub fn find_references_with_root(
@@ -96,7 +94,7 @@ pub fn find_references_with_root(
     root: Option<Node>,
     include_declaration: bool,
 ) -> Vec<Location> {
-    find_references_profiled(
+    find_references_profiled(ReferenceQuery {
         index,
         current_url,
         symbol_name,
@@ -104,45 +102,22 @@ pub fn find_references_with_root(
         source,
         root,
         include_declaration,
-        false,
-    )
+        track_slowest: false,
+    })
     .0
 }
 
 pub fn find_references_profiled(
-    index: &WorkspaceIndex,
-    current_url: &Url,
-    symbol_name: &str,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    include_declaration: bool,
-    track_slowest: bool,
+    query: ReferenceQuery<'_>,
 ) -> (Vec<Location>, Vec<OccurrenceTiming>) {
-    if let Some(root_node) = root {
-        find_references_query_profiled(ReferenceQuery {
-            index,
-            current_url,
-            symbol_name,
-            pos,
-            source,
-            root: Some(root_node),
-            include_declaration,
-            track_slowest,
-        })
-    } else {
-        let tree = parse_source(source);
-        find_references_query_profiled(ReferenceQuery {
-            index,
-            current_url,
-            symbol_name,
-            pos,
-            source,
-            root: tree.as_ref().map(|parsed_tree| parsed_tree.root_node()),
-            include_declaration,
-            track_slowest,
-        })
+    if query.root.is_some() {
+        return find_references_query_profiled(query);
     }
+    let tree = parse_source(query.source);
+    find_references_query_profiled(ReferenceQuery {
+        root: tree.as_ref().map(|tree| tree.root_node()),
+        ..query
+    })
 }
 
 pub fn find_references_query(query: ReferenceQuery<'_>) -> Vec<Location> {

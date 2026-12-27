@@ -226,9 +226,7 @@ fn scan_file_for_references(
         } else {
             None
         };
-        let before_count = results.len();
-
-        check_candidate_node(
+        let location = check_candidate_node(
             index,
             include_declaration,
             target,
@@ -236,13 +234,13 @@ fn scan_file_for_references(
             cand_node,
             source,
             file_root,
-            &mut results,
         );
+        let matched = location.is_some();
+        results.extend(location);
 
         if let Some(start) = cand_start {
             let elapsed = start.elapsed();
             if should_record_slowest(&slowest, elapsed) {
-                let matched = results.len() > before_count;
                 let range = node_to_range(&cand_node);
                 merge_top_slowest(
                     &mut slowest,

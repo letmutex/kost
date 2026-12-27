@@ -46,30 +46,14 @@ pub fn strategy_trailing_comma_doc(
     }
 }
 
-pub fn format_delimited_list<'a>(
-    open_delim: &'static str,
-    close_delim: &'static str,
-    items: Vec<ListItem<'a>>,
-    dangling_comments: Vec<Doc<'a>>,
-    has_user_trailing_comma: bool,
-    strategy: TrailingCommaStrategy,
-    use_continuation_indent: bool,
-    omit_closing_break: bool,
-    wrap_in_group: bool,
-) -> Doc<'a> {
-    format_delimited_list_ext(
-        open_delim,
-        close_delim,
-        items,
-        dangling_comments,
-        has_user_trailing_comma,
-        false,
-        false,
-        strategy,
-        use_continuation_indent,
-        omit_closing_break,
-        wrap_in_group,
-    )
+pub struct ListLayout {
+    pub has_user_trailing_comma: bool,
+    pub has_user_newline: bool,
+    pub is_declaration: bool,
+    pub strategy: TrailingCommaStrategy,
+    pub use_continuation_indent: bool,
+    pub omit_closing_break: bool,
+    pub wrap_in_group: bool,
 }
 
 fn build_delimited_list_items<'a>(
@@ -114,12 +98,16 @@ fn build_delimited_list_items<'a>(
 fn resolve_list_break_lines<'a>(
     items: &[ListItem<'a>],
     dangling_comments: &[Doc<'a>],
-    strategy: TrailingCommaStrategy,
-    has_user_trailing_comma: bool,
-    has_user_newline: bool,
-    is_declaration: bool,
-    omit_closing_break: bool,
+    layout: &ListLayout,
 ) -> (Doc<'static>, Doc<'static>, Doc<'static>) {
+    let ListLayout {
+        strategy,
+        has_user_trailing_comma,
+        has_user_newline,
+        is_declaration,
+        omit_closing_break,
+        ..
+    } = *layout;
     let has_line_comment = items.iter().any(|item| {
         item.force_newline_after
             || item.doc.has_hardline()
@@ -158,37 +146,24 @@ fn resolve_list_break_lines<'a>(
     }
 }
 
-pub fn format_delimited_list_ext<'a>(
+pub fn format_delimited_list<'a>(
     open_delim: &'static str,
     close_delim: &'static str,
     items: Vec<ListItem<'a>>,
     dangling_comments: Vec<Doc<'a>>,
-    has_user_trailing_comma: bool,
-    has_user_newline: bool,
-    is_declaration: bool,
-    strategy: TrailingCommaStrategy,
-    use_continuation_indent: bool,
-    omit_closing_break: bool,
-    wrap_in_group: bool,
+    layout: ListLayout,
 ) -> Doc<'a> {
     if items.is_empty() && dangling_comments.is_empty() {
         return Doc::concat(vec![Doc::text(open_delim), Doc::text(close_delim)]);
     }
 
-    let (open_line, sep_line, closing_line) = resolve_list_break_lines(
-        &items,
-        &dangling_comments,
-        strategy,
-        has_user_trailing_comma,
-        has_user_newline,
-        is_declaration,
-        omit_closing_break,
-    );
-
-    let trailing_comma = strategy_trailing_comma_doc(strategy, has_user_trailing_comma);
+    let (open_line, sep_line, closing_line) =
+        resolve_list_break_lines(&items, &dangling_comments, &layout);
+    let trailing_comma =
+        strategy_trailing_comma_doc(layout.strategy, layout.has_user_trailing_comma);
     let inner = build_delimited_list_items(items, dangling_comments, &sep_line, trailing_comma);
 
-    let (inner_body, close_doc) = if omit_closing_break {
+    let (inner_body, close_doc) = if layout.omit_closing_break {
         (
             Doc::group(Doc::concat(vec![
                 Doc::concat(inner),
@@ -203,14 +178,14 @@ pub fn format_delimited_list_ext<'a>(
         )
     };
 
-    let indented_body = if use_continuation_indent {
+    let indented_body = if layout.use_continuation_indent {
         Doc::continuation_indent(Doc::concat(vec![open_line, inner_body]))
     } else {
         Doc::indent(Doc::concat(vec![open_line, inner_body]))
     };
 
     let list_doc = Doc::concat(vec![Doc::text(open_delim), indented_body, close_doc]);
-    if wrap_in_group {
+    if layout.wrap_in_group {
         Doc::group(list_doc)
     } else {
         list_doc

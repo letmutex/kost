@@ -1,5 +1,4 @@
 #![deny(clippy::wildcard_imports)]
-#![deny(clippy::too_many_arguments)]
 
 pub mod ast;
 pub mod cache;

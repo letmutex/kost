@@ -1,7 +1,7 @@
 use tree_sitter::Node;
 
 use crate::doc::Doc;
-use crate::lower::builders::{format_assign_like_ext, format_assign_with_comments};
+use crate::lower::builders::{AssignmentRhs, format_assign_like_ext, format_assign_with_comments};
 use crate::lower::context::LowerContext;
 
 pub fn lower_destructuring_declaration<'a>(
@@ -87,10 +87,13 @@ pub fn lower_assignment_with_prefix<'a>(
     format_assign_with_comments(
         lhs_doc,
         op_str,
-        op_node,
-        &comments_before_rhs,
-        rhs,
-        rhs_doc,
+        AssignmentRhs {
+            op_node,
+            comments: &comments_before_rhs,
+            node: rhs,
+            doc: rhs_doc,
+            is_destructuring: false,
+        },
         ctx,
         lower_fn,
     )

@@ -150,7 +150,6 @@ fn push_class_body_member<'a>(
     prev_child: Option<Node<'a>>,
     brace_node: Option<Node<'a>>,
     last_enum_entry: Option<Node<'a>>,
-    has_non_redundant_semicolon: bool,
     items: &mut Vec<BlockItem<'a>>,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
@@ -158,7 +157,6 @@ fn push_class_body_member<'a>(
     let mut entry_doc = lower_fn(child, ctx);
     if crate::engine::node_kind(child) == "enum_entry"
         && Some(child) == last_enum_entry
-        && !has_non_redundant_semicolon
         && ctx.options.trailing_comma_strategy != TrailingCommaStrategy::None
         && !child
             .next_sibling()
@@ -207,22 +205,21 @@ fn assemble_class_body_result<'a>(
     format_braced_block_ext(items, Vec::new(), opening_comment, blank_at_end)
 }
 
-fn find_enum_meta<'a>(node: &Node<'a>, ctx: &LowerContext<'a, '_>) -> (bool, Option<Node<'a>>) {
+fn trailing_comma_candidate<'a>(node: &Node<'a>, ctx: &LowerContext<'a, '_>) -> Option<Node<'a>> {
     if crate::engine::node_kind(*node) != "enum_class_body" {
-        return (false, None);
+        return None;
     }
-    let mut has_non_redundant_semicolon = false;
     let mut last_enum_entry = None;
     let mut cursor = node.walk();
     for c in node.children(&mut cursor) {
         let kind = crate::engine::node_kind(c);
         if kind == ";" && !ctx.is_redundant_semicolon(&c) {
-            has_non_redundant_semicolon = true;
+            return None;
         } else if kind == "enum_entry" {
             last_enum_entry = Some(c);
         }
     }
-    (has_non_redundant_semicolon, last_enum_entry)
+    last_enum_entry
 }
 
 fn is_accessor_or_backing_member<'a>(
@@ -251,7 +248,7 @@ pub fn lower_class_body<'a>(
     let mut brace_node = None;
     let mut close_brace = None;
 
-    let (has_non_redundant_semicolon, last_enum_entry) = find_enum_meta(&node, ctx);
+    let last_enum_entry = trailing_comma_candidate(&node, ctx);
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
@@ -304,7 +301,6 @@ pub fn lower_class_body<'a>(
             prev_child,
             brace_node,
             last_enum_entry,
-            has_non_redundant_semicolon,
             &mut items,
             ctx,
             lower_fn,

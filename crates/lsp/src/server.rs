@@ -320,16 +320,17 @@ impl LanguageServer for Backend {
 
         let log_level = self.config.read().await.interaction_logging;
         let index = self.index.read().await;
-        let (locations, slowest_occurrences) = crate::features::find_references_profiled(
-            &index,
-            &uri,
-            &symbol_name,
-            pos,
-            &source,
-            Some(root),
-            include_decl,
-            log_level.is_verbose(),
-        );
+        let (locations, slowest_occurrences) =
+            crate::features::find_references_profiled(crate::features::ReferenceQuery {
+                index: &index,
+                current_url: &uri,
+                symbol_name: &symbol_name,
+                pos,
+                source: &source,
+                root: Some(root),
+                include_declaration: include_decl,
+                track_slowest: log_level.is_verbose(),
+            });
         drop(index);
 
         if log_level.is_enabled() {

@@ -104,44 +104,27 @@ pub fn check_candidate_node(
     cand_node: Node<'_>,
     source: &str,
     file_root: Node<'_>,
-    results: &mut Vec<Location>,
-) {
-    let cand_range = node_to_range(&cand_node);
-    if cand_url == &target.location.uri && cand_range == target.location.range {
-        if include_declaration {
-            results.push(Location {
-                uri: cand_url.clone(),
-                range: cand_range,
-            });
-        }
-        return;
-    }
-
-    if super::target::is_declaration_name_node(&cand_node) {
-        if include_declaration
+) -> Option<Location> {
+    let range = node_to_range(&cand_node);
+    let matches = if cand_url == &target.location.uri && range == target.location.range {
+        include_declaration
+    } else if super::target::is_declaration_name_node(&cand_node) {
+        include_declaration
             && verify_override_hierarchy_candidate(index, target, &cand_node, source)
-        {
-            results.push(Location {
-                uri: cand_url.clone(),
-                range: cand_range,
-            });
-        }
-        return;
-    }
-
-    if super::verify::verify_candidate_target(
-        index,
-        target,
-        &cand_node,
-        cand_url,
-        source,
-        Some(file_root),
-    ) {
-        results.push(Location {
-            uri: cand_url.clone(),
-            range: cand_range,
-        });
-    }
+    } else {
+        super::verify::verify_candidate_target(
+            index,
+            target,
+            &cand_node,
+            cand_url,
+            source,
+            Some(file_root),
+        )
+    };
+    matches.then(|| Location {
+        uri: cand_url.clone(),
+        range,
+    })
 }
 
 pub fn verify_override_hierarchy_candidate(

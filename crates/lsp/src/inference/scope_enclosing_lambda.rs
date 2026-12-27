@@ -155,46 +155,27 @@ pub fn resolve_lambda_signature_for_receiver(
     arg_idx: usize,
     is_trailing: bool,
 ) -> Option<KotlinType> {
-    resolve_lambda_signature_for_receiver_with_mode(
+    LambdaSolveCtx::new(
         ctx,
         receiver_type,
-        callee,
         explicit_type_args,
         value_args,
         arg_idx,
         is_trailing,
-        false,
     )
+    .resolve_signature(callee, false)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_lambda_signature_for_receiver_with_mode(
-    ctx: InferenceContext<'_, '_, '_>,
-    receiver_type: Option<&KotlinType>,
-    callee: &str,
-    explicit_type_args: &[KotlinType],
-    value_args: &[&str],
-    arg_idx: usize,
-    is_trailing: bool,
-    extensions_only: bool,
-) -> Option<KotlinType> {
-    let solve_ctx = LambdaSolveCtx::new(
-        ctx.index,
-        ctx.current_url,
-        receiver_type,
-        explicit_type_args,
-        value_args,
-        arg_idx,
-        is_trailing,
-        ctx.pos,
-        ctx.source,
-        ctx.root,
-        ctx.depth,
-    );
-    if let Some(rec) = receiver_type {
-        resolve_member_lambda_type(&solve_ctx, rec, callee, extensions_only)
-    } else {
-        resolve_toplevel_lambda_type(&solve_ctx, callee)
+impl LambdaSolveCtx<'_> {
+    pub(super) fn resolve_signature(
+        &self,
+        callee: &str,
+        extensions_only: bool,
+    ) -> Option<KotlinType> {
+        match self.receiver_type {
+            Some(receiver) => resolve_member_lambda_type(self, receiver, callee, extensions_only),
+            None => resolve_toplevel_lambda_type(self, callee),
+        }
     }
 }
 
@@ -235,13 +216,11 @@ fn dispatch_enclosing_lambda_callee<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_lambda_type_for_call_and_lambda(
     index: &WorkspaceIndex,
     current_url: &Url,
     call_node: Node,
     l_node: Node,
-    _pos: Position,
     source: &str,
     root: Option<Node>,
     depth: usize,
@@ -279,18 +258,23 @@ pub fn resolve_lambda_type_for_call_and_lambda(
         })
     });
     let call_pos = crate::position::point_to_position(call_node.start_position());
-    let mut ctx = LambdaSolveCtx::new(
+    let mut tracer = super::trace::Tracer::Noop;
+    let ctx = InferenceContext::new(
         index,
         current_url,
+        call_pos,
+        source,
+        root,
+        depth,
+        &mut tracer,
+    );
+    let mut ctx = LambdaSolveCtx::new(
+        ctx,
         None,
         &explicit_type_args,
         effective_value_args,
         effective_arg_idx,
         is_trailing,
-        call_pos,
-        source,
-        root,
-        depth,
     );
     ctx.expected_return_type = super::lambda::resolve_expected_type_for_expr(
         index,
@@ -328,7 +312,6 @@ pub fn resolve_enclosing_lambda_type(
             current_url,
             call_node,
             l_node,
-            pos,
             source,
             root,
             depth,

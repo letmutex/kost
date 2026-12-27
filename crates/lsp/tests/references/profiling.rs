@@ -1,4 +1,4 @@
-use lsp::features::find_references_profiled;
+use lsp::features::{ReferenceQuery, find_references_profiled};
 use lsp::indexer::WorkspaceIndex;
 use tower_lsp::lsp_types::{Position, Url};
 
@@ -22,16 +22,16 @@ fun caller() {
     index.index_source(file_url.clone(), code);
 
     let decl_pos = Position::new(1, 4);
-    let (locations, slowest) = find_references_profiled(
-        &index,
-        &file_url,
-        "targetFunc",
-        decl_pos,
-        code,
-        None,
-        false,
-        true,
-    );
+    let (locations, slowest) = find_references_profiled(ReferenceQuery {
+        index: &index,
+        current_url: &file_url,
+        symbol_name: "targetFunc",
+        pos: decl_pos,
+        source: code,
+        root: None,
+        include_declaration: false,
+        track_slowest: true,
+    });
 
     assert_eq!(locations.len(), 7);
     assert_eq!(
@@ -68,9 +68,16 @@ fun caller() {
     index.index_source(file_url.clone(), code);
 
     let decl_pos = Position::new(1, 4);
-    let (locations, slowest) = find_references_profiled(
-        &index, &file_url, "worker", decl_pos, code, None, false, false,
-    );
+    let (locations, slowest) = find_references_profiled(ReferenceQuery {
+        index: &index,
+        current_url: &file_url,
+        symbol_name: "worker",
+        pos: decl_pos,
+        source: code,
+        root: None,
+        include_declaration: false,
+        track_slowest: false,
+    });
 
     assert_eq!(locations.len(), 2);
     assert!(

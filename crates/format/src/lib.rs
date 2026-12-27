@@ -1,5 +1,4 @@
 //! Kotlin code formatting engine for kost.
-#![allow(clippy::too_many_arguments)]
 
 pub mod check;
 pub mod cli;

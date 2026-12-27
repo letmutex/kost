@@ -69,7 +69,6 @@ fn resolve_it_from_lambda_call(
             ctx.current_url,
             call_node,
             lambda_node,
-            ctx.pos,
             ctx.source,
             ctx.root,
             ctx.depth + 1,
@@ -95,55 +94,29 @@ fn resolve_it_from_lambda_call(
         }
     }
 
-    if let Some(t_inferred) = super::lambda::infer_lambda_it_type_for_call(
-        ctx.index,
-        ctx.current_url,
-        call_node,
-        lambda_node,
-        ctx.pos,
-        ctx.source,
-        ctx.root,
-        ctx.depth + 1,
-    ) {
-        return LambdaCallItResult::Resolved(t_inferred);
-    }
-
     LambdaCallItResult::Unresolved
 }
 
 pub fn resolve_it_keyword_traced(
-    index: &WorkspaceIndex,
-    current_url: &Url,
-    t: Node,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
-    tracer: &mut super::trace::Tracer,
+    ctx: InferenceContext<'_, '_, '_>,
+    target: Node,
 ) -> Option<KotlinType> {
-    resolve_it_keyword_after_byte_traced(index, current_url, t, pos, source, root, depth, 0, tracer)
+    resolve_it_keyword_after_byte_traced(ctx, target, 0)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_it_keyword_after_byte_traced(
-    index: &WorkspaceIndex,
-    current_url: &Url,
-    t: Node,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
+pub(super) fn resolve_it_keyword_after_byte_traced(
+    mut ctx: InferenceContext<'_, '_, '_>,
+    target: Node,
     min_lambda_start_byte: usize,
-    tracer: &mut super::trace::Tracer,
 ) -> Option<KotlinType> {
-    tracer.enter_scope("LambdaParameter", "it");
-    let lambdas = super::lambda_ast::collect_enclosing_lambdas(t);
+    ctx.tracer.enter_scope("LambdaParameter", "it");
+    let lambdas = super::lambda_ast::collect_enclosing_lambdas(target);
     for lambda_node in lambdas {
         if lambda_node.start_byte() < min_lambda_start_byte {
             break;
         }
         if super::lambda_ast::lambda_has_explicit_params(lambda_node) {
-            tracer.record_step(|| {
+            ctx.tracer.record_step(|| {
                 "Enclosing lambda has explicit parameters, continuing search to outer scope"
                     .to_string()
             });
@@ -151,16 +124,14 @@ pub fn resolve_it_keyword_after_byte_traced(
         }
 
         if let Some(call_node) = super::lambda_ast::find_call_for_lambda(lambda_node) {
-            let inf_ctx =
-                super::InferenceContext::new(index, current_url, pos, source, root, depth, tracer);
-            match resolve_it_from_lambda_call(inf_ctx, call_node, lambda_node) {
+            match resolve_it_from_lambda_call(ctx.reborrow(), call_node, lambda_node) {
                 LambdaCallItResult::Resolved(res) => {
-                    tracer.exit_scope_type(Some(&res));
+                    ctx.tracer.exit_scope_type(Some(&res));
                     return Some(res);
                 }
                 LambdaCallItResult::ReceiverOnly => continue,
                 LambdaCallItResult::ExplicitParamsNeeded => {
-                    tracer.exit_scope(None);
+                    ctx.tracer.exit_scope(None);
                     return None;
                 }
                 LambdaCallItResult::Unresolved => {}
@@ -168,30 +139,31 @@ pub fn resolve_it_keyword_after_byte_traced(
         }
 
         if let Some(expected_ty) = super::lambda::resolve_expected_type_for_expr(
-            index,
-            current_url,
+            ctx.index,
+            ctx.current_url,
             lambda_node,
-            pos,
-            source,
-            root,
-            depth + 1,
+            ctx.pos,
+            ctx.source,
+            ctx.root,
+            ctx.depth + 1,
         ) && let KotlinType::Function { params, .. } = expected_ty.unwrap_nullable_ref()
         {
             if params.len() == 1 {
                 let res = params[0].clone();
-                tracer.record_step(|| "Resolved from expected functional type".to_string());
-                tracer.exit_scope_type(Some(&res));
+                ctx.tracer
+                    .record_step(|| "Resolved from expected functional type".to_string());
+                ctx.tracer.exit_scope_type(Some(&res));
                 return Some(res);
             } else if params.is_empty() {
                 continue;
             } else {
-                tracer.exit_scope(None);
+                ctx.tracer.exit_scope(None);
                 return None;
             }
         }
     }
 
-    tracer.exit_scope(None);
+    ctx.tracer.exit_scope(None);
     None
 }
 
@@ -204,16 +176,9 @@ pub fn resolve_it_keyword(
     root: Option<Node>,
     depth: usize,
 ) -> Option<KotlinType> {
-    resolve_it_keyword_traced(
-        index,
-        current_url,
-        t,
-        pos,
-        source,
-        root,
-        depth,
-        &mut super::trace::Tracer::Noop,
-    )
+    let mut tracer = super::trace::Tracer::Noop;
+    let ctx = InferenceContext::new(index, current_url, pos, source, root, depth, &mut tracer);
+    resolve_it_keyword_traced(ctx, t)
 }
 
 fn resolve_this_keyword(

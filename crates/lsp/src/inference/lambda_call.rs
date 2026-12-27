@@ -3,10 +3,7 @@ use tower_lsp::lsp_types::{SymbolKind, Url};
 use tree_sitter::Node;
 
 use super::context::InferenceContext;
-use super::lambda_call_candidate::HigherOrderArguments;
-pub use super::lambda_call_candidate::{
-    solve_decl_higher_order_call, solve_sig_info_higher_order_call,
-};
+pub use super::lambda_call_candidate::HigherOrderArguments;
 use super::lambda_call_extension::{
     collect_ranked_extension_candidates, is_callable_function_decl,
 };
@@ -96,17 +93,15 @@ pub(crate) fn resolve_higher_order_call_node(
         })
         || target.arg_idx >= value_args.len();
 
-    let expected_fn =
-        super::scope_enclosing_lambda::resolve_lambda_signature_for_receiver_with_mode(
-            ctx.reborrow(),
-            receiver_type,
-            target.callee,
-            &explicit_type_args,
-            &value_args,
-            target.arg_idx,
-            is_trailing,
-            target.extensions_only,
-        );
+    let expected_fn = super::scope_lambda::LambdaSolveCtx::new(
+        ctx.reborrow(),
+        receiver_type,
+        &explicit_type_args,
+        &value_args,
+        target.arg_idx,
+        is_trailing,
+    )
+    .resolve_signature(target.callee, target.extensions_only);
 
     let lambda_ret = if let Some(KotlinType::Function {
         receiver: fn_rec,

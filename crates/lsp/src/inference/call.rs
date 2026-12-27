@@ -72,8 +72,7 @@ pub fn solve_call_decl_info_return_type_traced(
         ctx,
         sig,
         sig_info,
-        ret_type,
-        None,
+        CallReturn::Typed(ret_type),
         receiver_type_str,
         call_info,
         inferred_arg_types,
@@ -94,20 +93,27 @@ pub fn solve_call_generic_return_type_traced(
         ctx,
         sig,
         sig_info.as_ref(),
-        None,
-        Some(decl_ret_type),
+        CallReturn::Raw(decl_ret_type),
         receiver_type_str,
         call_info,
         inferred_arg_types,
     )
 }
 
+enum CallReturn<'a> {
+    Typed(Option<&'a KotlinType>),
+    Raw(&'a str),
+}
+
 fn resolve_target_return_type(
     system: &ConstraintSystem,
     sig_info: Option<&SignatureInfo>,
-    explicit_ret_type: Option<&KotlinType>,
-    fallback_ret_type_str: Option<&str>,
+    return_type: CallReturn<'_>,
 ) -> KotlinType {
+    let (explicit_ret_type, fallback_ret_type_str) = match return_type {
+        CallReturn::Typed(ty) => (ty, None),
+        CallReturn::Raw(name) => (None, Some(name)),
+    };
     explicit_ret_type
         .cloned()
         .or_else(|| sig_info.and_then(|info| info.return_type.clone()))
@@ -139,8 +145,7 @@ fn solve_call_generic_return_type_impl(
     mut ctx: InferenceContext<'_, '_, '_>,
     sig: &str,
     sig_info: Option<&SignatureInfo>,
-    explicit_ret_type: Option<&KotlinType>,
-    fallback_ret_type_str: Option<&str>,
+    return_type: CallReturn<'_>,
     receiver_type_str: Option<&str>,
     call_info: &CallInfo,
     inferred_arg_types: Option<&[Option<KotlinType>]>,
@@ -174,8 +179,7 @@ fn solve_call_generic_return_type_impl(
         inferred_arg_types,
     );
 
-    let target =
-        resolve_target_return_type(&system, sig_info, explicit_ret_type, fallback_ret_type_str);
+    let target = resolve_target_return_type(&system, sig_info, return_type);
     let substituted = system.solve_and_substitute(&target);
 
     if let Some(recovered) =

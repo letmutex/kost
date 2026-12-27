@@ -1,6 +1,7 @@
 use tree_sitter::Node;
 
-use super::chain_call::{ChainAnalysis, LastCallData};
+use super::chain::ChainLayout;
+use super::chain_call::LastCallData;
 use super::chain_step::{ChainStep, PostOp};
 use crate::doc::Doc;
 use crate::lower::context::LowerContext;
@@ -112,19 +113,18 @@ fn lower_last_call_args<'a>(
     call_docs
 }
 
-pub(crate) fn lower_step_call<'a>(
-    step: &ChainStep<'a>,
+pub(super) fn lower_step_call<'a>(
+    chain: &ChainLayout<'a, '_>,
     idx: usize,
-    steps: &[ChainStep<'a>],
-    receiver: &Node<'a>,
     in_prefix: bool,
-    analysis: &ChainAnalysis,
-    is_on_rhs: &mut Option<bool>,
     last_call: &mut Option<LastCallData<'a>>,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) -> Vec<Doc<'a>> {
     let mut call_docs = Vec::new();
+    let steps = chain.steps;
+    let step = &steps[idx];
+    let analysis = &chain.analysis;
     let total_steps = steps.len();
     let is_last = idx + 1 == total_steps;
 
@@ -162,8 +162,9 @@ pub(crate) fn lower_step_call<'a>(
             if idx == 0 && analysis.break_scoping_root {
                 let mut tl_doc = super::lambda::lower_lambda_node_multiline(tl_node, ctx, lower_fn);
                 if ctx.options.continuation_indent == 2 && total_steps > 1 {
-                    let on_rhs = *is_on_rhs
-                        .get_or_insert_with(|| super::chain_call::is_receiver_on_rhs(*receiver));
+                    let on_rhs = chain
+                        .is_on_rhs
+                        .unwrap_or_else(|| super::chain_call::is_receiver_on_rhs(chain.receiver));
                     if !on_rhs {
                         tl_doc = Doc::continuation_indent(tl_doc);
                     }

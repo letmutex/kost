@@ -61,6 +61,13 @@ fn merge_same_line_block_child<'a>(
     last_item.doc = Doc::group(Doc::concat(vec![prev_doc, sep, child_doc]));
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SemicolonBefore {
+    None,
+    Inline,
+    SeparateItem,
+}
+
 fn push_block_child<'a>(
     items: &mut Vec<BlockItem<'a>>,
     child: Node<'a>,
@@ -68,8 +75,7 @@ fn push_block_child<'a>(
     last_trailing_comment: &mut Option<Node<'a>>,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
-    has_semi_before: bool,
-    semi_item_before: bool,
+    semicolon: SemicolonBefore,
 ) {
     let prev_c = (*last_trailing_comment)
         .or_else(|| prev_child.and_then(crate::rules::comments::find_trailing_line_comment));
@@ -88,16 +94,17 @@ fn push_block_child<'a>(
         child.kind(),
         "comment" | "line_comment" | "multiline_comment"
     );
-    if super::loops::try_attach_loop_body(
-        items,
-        child,
-        prev_child,
-        last_trailing_comment,
-        has_semi_before,
-        child_is_comment,
-        ctx,
-        lower_fn,
-    ) {
+    if semicolon == SemicolonBefore::None
+        && !child_is_comment
+        && super::loops::try_attach_loop_body(
+            items,
+            child,
+            prev_child,
+            last_trailing_comment,
+            ctx,
+            lower_fn,
+        )
+    {
         return;
     }
     let child_starts_with_anno = child.kind() == "annotation"
@@ -110,7 +117,7 @@ fn push_block_child<'a>(
                 .unwrap_or("")
                 .contains(';')
         });
-    let same_line = !has_semi_before
+    let same_line = semicolon == SemicolonBefore::None
         && !comment_followed_by_semi
         && prev_child.as_ref().is_some_and(|p| {
             p.kind() != "line_comment"
@@ -133,7 +140,7 @@ fn push_block_child<'a>(
         );
     } else {
         *last_trailing_comment = None;
-        let blank = !semi_item_before
+        let blank = semicolon != SemicolonBefore::SeparateItem
             && prev_child
                 .as_ref()
                 .is_some_and(|p| ctx.has_blank_line_between(p, &child));
@@ -190,13 +197,13 @@ fn handle_trivia_semicolon<'a>(
     s_child: &Node<'a>,
     items: &mut Vec<BlockItem<'a>>,
     ctx: &LowerContext<'a, '_>,
-) -> (bool, bool) {
+) -> SemicolonBefore {
     let trivia = ctx
         .source
         .get(prev.end_byte()..s_child.start_byte())
         .unwrap_or("");
     if !trivia.contains(';') {
-        return (false, false);
+        return SemicolonBefore::None;
     }
     let prev_is_comment = matches!(
         prev.kind(),
@@ -209,7 +216,7 @@ fn handle_trivia_semicolon<'a>(
     let is_ambiguous =
         prev_is_comment || s_child_is_comment || starts_with_ambiguous_prefix(*s_child);
     if !is_ambiguous {
-        return (true, false);
+        return SemicolonBefore::Inline;
     }
     let semi_after_newline = if let Some(semi_pos) = trivia.find(';') {
         trivia[..semi_pos].contains('\n')
@@ -218,14 +225,14 @@ fn handle_trivia_semicolon<'a>(
     };
     if prev_is_comment || semi_after_newline {
         items.push(BlockItem::new(Doc::text(";")));
-        (true, true)
+        SemicolonBefore::SeparateItem
     } else if let Some(last) = items.last_mut() {
         let prev_doc = std::mem::replace(&mut last.doc, Doc::empty());
         last.doc = Doc::concat(vec![prev_doc, Doc::text(";")]);
-        (true, false)
+        SemicolonBefore::Inline
     } else {
         items.push(BlockItem::new(Doc::text(";")));
-        (true, true)
+        SemicolonBefore::SeparateItem
     }
 }
 
@@ -294,10 +301,10 @@ pub fn lower_block_node<'a>(
                     );
                     continue;
                 }
-                let (has_semi_before, semi_item_before) = if let Some(prev) = prev_child {
+                let semicolon = if let Some(prev) = prev_child {
                     handle_trivia_semicolon(&prev, &s_child, &mut items, ctx)
                 } else {
-                    (false, false)
+                    SemicolonBefore::None
                 };
                 push_block_child(
                     &mut items,
@@ -306,8 +313,7 @@ pub fn lower_block_node<'a>(
                     &mut last_trailing_comment,
                     ctx,
                     lower_fn,
-                    has_semi_before,
-                    semi_item_before,
+                    semicolon,
                 );
             }
             continue;
@@ -320,8 +326,7 @@ pub fn lower_block_node<'a>(
             &mut last_trailing_comment,
             ctx,
             lower_fn,
-            false,
-            false,
+            SemicolonBefore::None,
         );
     }
 

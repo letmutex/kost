@@ -28,14 +28,10 @@ pub fn try_attach_loop_body<'a>(
     child: Node<'a>,
     prev_child: &mut Option<Node<'a>>,
     last_trailing_comment: &mut Option<Node<'a>>,
-    has_semi_before: bool,
-    child_is_comment: bool,
     ctx: &LowerContext<'a, '_>,
     lower_fn: &dyn Fn(Node<'a>, &LowerContext<'a, '_>) -> Doc<'a>,
 ) -> bool {
-    if !has_semi_before
-        && !child_is_comment
-        && prev_child.as_ref().is_some_and(is_bodiless_loop)
+    if prev_child.as_ref().is_some_and(is_bodiless_loop)
         && let Some(last_item) = items.last_mut()
     {
         let prev_doc = std::mem::replace(&mut last_item.doc, Doc::empty());

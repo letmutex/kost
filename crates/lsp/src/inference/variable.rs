@@ -45,16 +45,8 @@ pub fn infer_variable_type_traced(
         .then(|| crate::parser::parse_source(source))
         .flatten();
     let root_node = root.or_else(|| tree.as_ref().map(|t| t.root_node()));
-    let res = resolve_local_receiver_traced(
-        index,
-        current_url,
-        var_name,
-        pos,
-        source,
-        root_node,
-        0,
-        tracer,
-    );
+    let ctx = InferenceContext::new(index, current_url, pos, source, root_node, 0, tracer);
+    let res = resolve_local_receiver_traced(ctx, var_name);
     if let Some(ref kt) = res {
         tracer.exit_scope(Some(&kt.to_string()));
     } else {
@@ -73,47 +65,24 @@ pub fn resolve_local_receiver(
     root: Option<Node>,
     depth: usize,
 ) -> Option<KotlinType> {
-    resolve_local_receiver_traced(
-        index,
-        current_url,
-        clean,
-        pos,
-        source,
-        root,
-        depth,
-        &mut Tracer::Noop,
-    )
-}
-
-pub fn resolve_local_receiver_kt_traced(
-    index: &WorkspaceIndex,
-    current_url: &Url,
-    clean: &str,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
-    tracer: &mut Tracer,
-) -> Option<KotlinType> {
-    resolve_local_receiver_traced(index, current_url, clean, pos, source, root, depth, tracer)
+    let mut tracer = Tracer::Noop;
+    let ctx = InferenceContext::new(index, current_url, pos, source, root, depth, &mut tracer);
+    resolve_local_receiver_traced(ctx, clean)
 }
 
 fn try_infer_cursor_navigation(
-    index: &WorkspaceIndex,
-    current_url: &Url,
+    ctx: InferenceContext<'_, '_, '_>,
     clean: &str,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
-    tracer: &mut Tracer,
 ) -> Option<KotlinType> {
-    if depth != 0 {
+    if ctx.depth != 0 {
         return None;
     }
-    let r = root?;
-    let pos_node = find_node_at_position(r, pos)?;
-    if pos_node.utf8_text(source.as_bytes()).ok().map(str::trim) != Some(clean)
+    let pos_node = find_node_at_position(ctx.root?, ctx.pos)?;
+    if pos_node
+        .utf8_text(ctx.source.as_bytes())
+        .ok()
+        .map(str::trim)
+        != Some(clean)
         || crate::syntax::ast_util::extract_receiver_node(&pos_node).is_none()
     {
         return None;
@@ -127,7 +96,6 @@ fn try_infer_cursor_navigation(
                 .and_then(|p| p.parent())
                 .filter(|gp| gp.kind() == "navigation_expression")
         })?;
-    let ctx = InferenceContext::new(index, current_url, pos, source, root, depth, tracer);
     let mut eval_ctx = super::ast_eval::AstEvalContext::from_ctx(ctx);
     super::ast_call::infer_navigation_node(&mut eval_ctx, nav_node)
 }
@@ -149,20 +117,15 @@ fn promote_binding_to_decl_node(found_node: Node) -> Node {
 }
 
 pub fn resolve_local_receiver_traced(
-    index: &WorkspaceIndex,
-    current_url: &Url,
+    mut ctx: InferenceContext<'_, '_, '_>,
     clean: &str,
-    pos: Position,
-    source: &str,
-    root: Option<Node>,
-    depth: usize,
-    tracer: &mut Tracer,
 ) -> Option<KotlinType> {
-    if let Some(member_ty) =
-        try_infer_cursor_navigation(index, current_url, clean, pos, source, root, depth, tracer)
-    {
+    if let Some(member_ty) = try_infer_cursor_navigation(ctx.reborrow(), clean) {
         return Some(member_ty);
     }
+    let InferenceContext {
+        pos, source, root, ..
+    } = ctx;
     let offset = crate::position::position_to_byte_offset(pos, source);
     let target_node = root.and_then(|r| {
         r.named_descendant_for_byte_range(offset, offset)
@@ -191,22 +154,16 @@ pub fn resolve_local_receiver_traced(
     });
     if clean == "it"
         && let Some(it_ty) = super::scope_function::resolve_it_keyword_after_byte_traced(
-            index,
-            current_url,
+            ctx.reborrow(),
             target_node,
-            pos,
-            source,
-            root,
-            depth,
             found_node.map_or(0, |n| n.start_byte() + 1),
-            tracer,
         )
     {
         return Some(it_ty);
     }
     let decl_node = promote_binding_to_decl_node(found_node?);
-    tracer.record_step(|| common::concat_str!("Found local declaration `", clean, "`"));
-    let ctx = InferenceContext::new(index, current_url, pos, source, root, depth, tracer);
+    ctx.tracer
+        .record_step(|| common::concat_str!("Found local declaration `", clean, "`"));
     infer_decl_node_type(&decl_node, clean, ctx)
 }
 

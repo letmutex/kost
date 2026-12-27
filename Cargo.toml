@@ -67,6 +67,7 @@ bytes = "1"
 toml = "0.8"
 
 [workspace.lints.clippy]
+too_many_arguments = "forbid"
 wildcard_imports = "deny"
 enum_glob_use = "deny"
 

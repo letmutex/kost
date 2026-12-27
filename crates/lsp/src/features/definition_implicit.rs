@@ -285,16 +285,9 @@ pub fn resolve_unqualified_definition(
     }
 
     let mut imported_fallback = None;
-    if let Some((loc, is_strict)) = find_imported_or_same_package_definition(
-        query.index,
-        current_file,
-        query.symbol_name,
-        query.is_call,
-        query.raw_args,
-        query.inferred_types,
-        &is_visible,
-        query.target_location,
-    ) {
+    if let Some((loc, is_strict)) =
+        find_imported_or_same_package_definition(query, current_file, &is_visible)
+    {
         if is_strict || query.is_callable_ref {
             return Some(loc);
         }
